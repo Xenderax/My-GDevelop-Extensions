@@ -1,1 +1,1 @@
-# My-GDevelop-Extensions
+# A repository for all my created Extensions for GDevelop.
