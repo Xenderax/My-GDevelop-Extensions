@@ -1,3 +1,3 @@
-# A repository for all my created Extensions for GDevelop.
+## A repository for all my created Extensions for GDevelop.
 
--These include:
+These include:
