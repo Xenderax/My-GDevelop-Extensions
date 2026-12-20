@@ -1,0 +1,445 @@
+{
+  "author": "OpenAI",
+  "category": "User interface",
+  "extensionNamespace": "SpeechToText",
+  "gdevelopVersion": ">=5.5.0",
+  "fullName": "Speech-to-Text",
+  "helpPath": "",
+  "iconUrl": "",
+  "name": "SpeechToText",
+  "previewIconUrl": "",
+  "shortDescription": "Convert microphone speech into text using browser speech recognition.",
+  "version": "1.0.0",
+  "description": [
+    "Provides speech-to-text actions, conditions and expressions using the browser Web Speech API.",
+    "No API key or separate server is required. Recognition availability depends on the browser and export platform."
+  ],
+  "origin": {
+    "identifier": "SpeechToText",
+    "name": "gdevelop-extension-store"
+  },
+  "tags": [
+    "speech",
+    "voice",
+    "microphone",
+    "transcription",
+    "accessibility"
+  ],
+  "authorIds": [],
+  "dependencies": [],
+  "globalVariables": [],
+  "sceneVariables": [],
+  "eventsFunctions": [
+    {
+      "description": "Call once before using the other actions. Creates the shared speech recognition manager.",
+      "fullName": "Initialize speech recognition",
+      "functionType": "Action",
+      "name": "Initialize",
+      "sentence": "Initialize speech recognition",
+      "events": [
+        {
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": [
+            "if (gdjs._speechToText) return;",
+            "gdjs._speechToText = {",
+            "  recognition: null,",
+            "  supported: typeof window !== 'undefined' && !!(window.SpeechRecognition || window.webkitSpeechRecognition),",
+            "  listening: false, transcript: '', finalTranscript: '', interimTranscript: '', error: '',",
+            "  language: 'en-US', continuous: true, generation: 0,",
+            "  start: function(language, continuous) {",
+            "    const API = typeof window !== 'undefined' ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null;",
+            "    if (!API) { this.error = 'not-supported'; this.listening = false; return; }",
+            "    if (this.listening && this.recognition) return;",
+            "    this.language = language || this.language || 'en-US'; this.continuous = continuous;",
+            "    this.error = ''; this.interimTranscript = '';",
+            "    const recognition = new API(); this.recognition = recognition; const generation = ++this.generation;",
+            "    recognition.lang = this.language; recognition.continuous = this.continuous;",
+            "    recognition.interimResults = true; recognition.maxAlternatives = 1;",
+            "    recognition.onstart = () => { if (generation === this.generation) this.listening = true; };",
+            "    recognition.onresult = (event) => {",
+            "      if (generation !== this.generation) return;",
+            "      let interim = '';",
+            "      for (let i = event.resultIndex; i < event.results.length; i++) {",
+            "        const result = event.results[i]; const text = result[0] ? result[0].transcript : '';",
+            "        if (result.isFinal) this.finalTranscript += (this.finalTranscript ? ' ' : '') + text.trim();",
+            "        else interim += text;",
+            "      }",
+            "      this.interimTranscript = interim;",
+            "      this.transcript = (this.finalTranscript + (interim ? (this.finalTranscript ? ' ' : '') + interim : '')).trim();",
+            "    };",
+            "    recognition.onerror = (event) => {",
+            "      if (generation !== this.generation) return;",
+            "      this.error = event.error || 'recognition-error';",
+            "      if (event.error === 'not-allowed' || event.error === 'service-not-allowed') this.listening = false;",
+            "    };",
+            "    recognition.onend = () => {",
+            "      if (generation !== this.generation) return;",
+            "      this.listening = false; this.interimTranscript = ''; this.transcript = this.finalTranscript; this.recognition = null;",
+            "    };",
+            "    try { recognition.start(); this.listening = true; }",
+            "    catch (error) { this.error = error && error.name ? error.name : 'start-failed'; this.listening = false; this.recognition = null; }",
+            "  },",
+            "  stop: function() { const r = this.recognition; if (r) { try { r.stop(); } catch (e) {} } this.listening = false; },",
+            "  clear: function() { this.transcript = ''; this.finalTranscript = ''; this.interimTranscript = ''; this.error = ''; },",
+            "  setLanguage: function(language) { this.language = language || 'en-US'; },",
+            "  setContinuous: function(value) { this.continuous = value; }",
+            "};"
+          ],
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": true
+        }
+      ],
+      "parameters": [],
+      "objectGroups": []
+    },
+    {
+      "description": "Starts microphone speech recognition. The browser may request microphone permission.",
+      "fullName": "Start listening",
+      "functionType": "Action",
+      "name": "StartListening",
+      "sentence": "Start speech recognition with language _PARAM0_ and continuous mode _PARAM1_",
+      "events": [
+        {
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": [
+            "if (!gdjs._speechToText) { console.warn('Speech-to-Text: call Initialize first.'); return; }",
+            "gdjs._speechToText.start(eventsFunctionContext.getArgument('Language'), eventsFunctionContext.getArgument('Continuous') === 'yes');"
+          ],
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": true
+        }
+      ],
+      "parameters": [
+        {
+          "description": "BCP 47 language code, such as en-US, en-GB or ar-SA.",
+          "name": "Language",
+          "type": "string"
+        },
+        {
+          "description": "Keep listening across successive phrases.",
+          "name": "Continuous",
+          "type": "yesorno",
+          "defaultValue": "yes",
+          "optional": true
+        }
+      ],
+      "objectGroups": []
+    },
+    {
+      "description": "Stops the current recognition session.",
+      "fullName": "Stop listening",
+      "functionType": "Action",
+      "name": "StopListening",
+      "sentence": "Stop speech recognition",
+      "events": [
+        {
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": [
+            "if (gdjs._speechToText) gdjs._speechToText.stop();"
+          ],
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": true
+        }
+      ],
+      "parameters": [],
+      "objectGroups": []
+    },
+    {
+      "description": "Clears final text, interim text, transcript and the last error.",
+      "fullName": "Clear transcript",
+      "functionType": "Action",
+      "name": "ClearTranscript",
+      "sentence": "Clear speech transcript",
+      "events": [
+        {
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": [
+            "if (gdjs._speechToText) gdjs._speechToText.clear();"
+          ],
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": true
+        }
+      ],
+      "parameters": [],
+      "objectGroups": []
+    },
+    {
+      "description": "Sets the language used the next time recognition starts.",
+      "fullName": "Set recognition language",
+      "functionType": "Action",
+      "name": "SetLanguage",
+      "sentence": "Set speech recognition language to _PARAM0_",
+      "events": [
+        {
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": [
+            "if (gdjs._speechToText) gdjs._speechToText.setLanguage(eventsFunctionContext.getArgument('Language'));"
+          ],
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": true
+        }
+      ],
+      "parameters": [
+        {
+          "description": "BCP 47 language code, such as en-US or ar-SA.",
+          "name": "Language",
+          "type": "string"
+        }
+      ],
+      "objectGroups": []
+    },
+    {
+      "description": "Sets continuous recognition for the next start.",
+      "fullName": "Set continuous mode",
+      "functionType": "Action",
+      "name": "SetContinuous",
+      "sentence": "Set continuous recognition to _PARAM0_",
+      "events": [
+        {
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": [
+            "if (gdjs._speechToText) gdjs._speechToText.setContinuous(eventsFunctionContext.getArgument('Continuous') === 'yes');"
+          ],
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": true
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Whether recognition should continue across phrases.",
+          "name": "Continuous",
+          "type": "yesorno"
+        }
+      ],
+      "objectGroups": []
+    },
+    {
+      "description": "True when the current browser exposes the Web Speech recognition API.",
+      "fullName": "Speech recognition is supported",
+      "functionType": "Condition",
+      "name": "IsSupported",
+      "sentence": "Speech recognition is supported",
+      "events": [
+        {
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": [
+            "eventsFunctionContext.returnValue = !!(gdjs._speechToText && gdjs._speechToText.supported);"
+          ],
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": true
+        }
+      ],
+      "parameters": [],
+      "objectGroups": []
+    },
+    {
+      "description": "True while a recognition session is active.",
+      "fullName": "Is listening",
+      "functionType": "Condition",
+      "name": "IsListening",
+      "sentence": "Speech recognition is listening",
+      "events": [
+        {
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": [
+            "eventsFunctionContext.returnValue = !!(gdjs._speechToText && gdjs._speechToText.listening);"
+          ],
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": true
+        }
+      ],
+      "parameters": [],
+      "objectGroups": []
+    },
+    {
+      "description": "True when the most recent recognition error is not empty.",
+      "fullName": "Has recognition error",
+      "functionType": "Condition",
+      "name": "HasError",
+      "sentence": "Speech recognition has an error",
+      "events": [
+        {
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": [
+            "eventsFunctionContext.returnValue = !!(gdjs._speechToText && gdjs._speechToText.error);"
+          ],
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": true
+        }
+      ],
+      "parameters": [],
+      "objectGroups": []
+    },
+    {
+      "description": "Returns final text followed by any current interim text.",
+      "fullName": "Recognized transcript",
+      "functionType": "Expression",
+      "name": "Transcript",
+      "sentence": "recognized speech transcript",
+      "events": [
+        {
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": [
+            "eventsFunctionContext.returnValue = (gdjs._speechToText && gdjs._speechToText.transcript) ? gdjs._speechToText.transcript : '';"
+          ],
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": true
+        }
+      ],
+      "parameters": [],
+      "objectGroups": [],
+      "expressionType": {
+        "type": "string"
+      }
+    },
+    {
+      "description": "Returns only confirmed recognition results.",
+      "fullName": "Final transcript",
+      "functionType": "Expression",
+      "name": "FinalTranscript",
+      "sentence": "final recognized speech transcript",
+      "events": [
+        {
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": [
+            "eventsFunctionContext.returnValue = (gdjs._speechToText && gdjs._speechToText.finalTranscript) ? gdjs._speechToText.finalTranscript : '';"
+          ],
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": true
+        }
+      ],
+      "parameters": [],
+      "objectGroups": [],
+      "expressionType": {
+        "type": "string"
+      }
+    },
+    {
+      "description": "Returns the current unconfirmed recognition text.",
+      "fullName": "Interim transcript",
+      "functionType": "Expression",
+      "name": "InterimTranscript",
+      "sentence": "interim speech transcript",
+      "events": [
+        {
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": [
+            "eventsFunctionContext.returnValue = (gdjs._speechToText && gdjs._speechToText.interimTranscript) ? gdjs._speechToText.interimTranscript : '';"
+          ],
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": true
+        }
+      ],
+      "parameters": [],
+      "objectGroups": [],
+      "expressionType": {
+        "type": "string"
+      }
+    },
+    {
+      "description": "Returns the last error code, or an empty string.",
+      "fullName": "Last recognition error",
+      "functionType": "Expression",
+      "name": "LastError",
+      "sentence": "last speech recognition error",
+      "events": [
+        {
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": [
+            "eventsFunctionContext.returnValue = (gdjs._speechToText && gdjs._speechToText.error) ? gdjs._speechToText.error : '';"
+          ],
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": true
+        }
+      ],
+      "parameters": [],
+      "objectGroups": [],
+      "expressionType": {
+        "type": "string"
+      }
+    },
+    {
+      "description": "Returns the configured BCP 47 language code.",
+      "fullName": "Recognition language",
+      "functionType": "Expression",
+      "name": "Language",
+      "sentence": "speech recognition language",
+      "events": [
+        {
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": [
+            "eventsFunctionContext.returnValue = (gdjs._speechToText && gdjs._speechToText.language) ? gdjs._speechToText.language : '';"
+          ],
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": true
+        }
+      ],
+      "parameters": [],
+      "objectGroups": [],
+      "expressionType": {
+        "type": "string"
+      }
+    }
+  ],
+  "eventsFunctionsFolderStructure": {
+    "folderName": "__ROOT",
+    "children": [
+      {
+        "functionName": "Initialize"
+      },
+      {
+        "functionName": "StartListening"
+      },
+      {
+        "functionName": "StopListening"
+      },
+      {
+        "functionName": "ClearTranscript"
+      },
+      {
+        "functionName": "SetLanguage"
+      },
+      {
+        "functionName": "SetContinuous"
+      },
+      {
+        "functionName": "IsSupported"
+      },
+      {
+        "functionName": "IsListening"
+      },
+      {
+        "functionName": "HasError"
+      },
+      {
+        "functionName": "Transcript"
+      },
+      {
+        "functionName": "FinalTranscript"
+      },
+      {
+        "functionName": "InterimTranscript"
+      },
+      {
+        "functionName": "LastError"
+      },
+      {
+        "functionName": "Language"
+      }
+    ]
+  }
+}

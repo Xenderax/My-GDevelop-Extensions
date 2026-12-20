@@ -1,0 +1,2423 @@
+{
+  "author": "",
+  "category": "Input",
+  "extensionNamespace": "",
+  "fullName": "Hand tracking",
+  "helpPath": "",
+  "iconUrl": "",
+  "name": "HandTracking",
+  "previewIconUrl": "",
+  "shortDescription": "Webcam hand tracking: smoothing, gestures, swipes, combos, two-hand control, hand-cursor behavior and a camera Screen object (MediaPipe).",
+  "version": "2.0.0",
+  "tags": "hand,tracking,webcam,camera,gesture,mediapipe",
+  "description": "Track hands through the webcam using MediaPipe Hand Landmarker. Provides landmark positions in game pixels, pinch detection, finger states and more. Needs internet access (CDN) and camera permission; works on HTTPS or localhost.",
+  "authorIds": [],
+  "dependencies": [],
+  "globalVariables": [],
+  "sceneVariables": [],
+  "eventsFunctions": [
+    {
+      "description": "Starts the webcam and the hand tracker (asks for camera permission).",
+      "fullName": "Start hand tracking",
+      "functionType": "Action",
+      "name": "StartTracking",
+      "sentence": "Start hand tracking (max hands: _PARAM1_, mirror: _PARAM2_, detections per second: _PARAM3_)",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const maxHands = Math.max(1, Math.min(4, Math.floor(eventsFunctionContext.getArgument(\"MaxHands\")) || 2));\nconst mirror = (function (v) { return v === true || v === \"yes\" || v === \"true\" || v === 1; })(eventsFunctionContext.getArgument(\"Mirror\"));\nconst detectFps = Math.max(5, Math.min(60, Number(eventsFunctionContext.getArgument(\"DetectionFps\")) || 30));\nlet S = window.__gdHT;\nif (S && !S.stopped) { S.mirror = mirror; return; }\nS = window.__gdHT = { starting: true, running: false, stopped: false, error: \"\", mirror: mirror, hands: [], raw: [], rawId: 0, seenRaw: 0, video: null, canvas: null, ctx: null, frameId: 0, texFrame: -1, texture: null, landmarker: null, stream: null, raf: 0, lastTime: -1, w: 640, h: 480, preview: false, minInterval: 1000 / detectFps, nextDetect: 0, detectMs: 10 };\n(async () => {\n  const msg = (e) => String((e && e.message) || e);\n  // 1) Camera first, so the Screen object works even if the hand model fails to load.\n  try {\n    const stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30, max: 30 }, facingMode: \"user\" }, audio: false });\n    S.stream = stream;\n    if (S.stopped) { stream.getTracks().forEach((t) => t.stop()); return; }\n    const v = document.createElement(\"video\");\n    v.playsInline = true; v.muted = true; v.srcObject = stream;\n    v.style.position = \"fixed\"; v.style.right = \"12px\"; v.style.bottom = \"12px\";\n    v.style.zIndex = \"99999\"; v.style.pointerEvents = \"none\";\n    document.body.appendChild(v);\n    S.video = v;\n    S.applyPreview = () => {\n      v.style.transform = S.mirror ? \"scaleX(-1)\" : \"none\";\n      // Never opacity:0 / display:none: browsers then stop presenting frames and the feed freezes.\n      v.style.width = S.preview ? \"200px\" : \"16px\";\n      v.style.height = S.preview ? \"auto\" : \"12px\";\n      v.style.opacity = S.preview ? \"0.9\" : \"0.02\";\n      v.style.border = S.preview ? \"2px solid #4ade80\" : \"none\";\n    };\n    S.applyPreview();\n    await v.play();\n    S.w = v.videoWidth || 640; S.h = v.videoHeight || 480;\n    const cv = document.createElement(\"canvas\");\n    cv.width = S.w; cv.height = S.h;\n    S.canvas = cv; S.ctx = cv.getContext(\"2d\", { alpha: false });\n    S.lastDraw = 0; S.lastAdvance = performance.now();\n    const loop = () => {\n      if (S.stopped) return;\n      S.raf = requestAnimationFrame(loop);\n      const now = performance.now();\n      if (v.currentTime !== S.lastTime) { S.lastTime = v.currentTime; S.lastAdvance = now; S.stallLogged = false; }\n      if (v.paused) { v.play().catch(() => {}); }\n      if (now - S.lastAdvance > 3000 && !S.stallLogged) {\n        S.stallLogged = true;\n        const tr = S.stream && S.stream.getVideoTracks()[0];\n        console.warn(\"[HandTracking] Camera video time is not advancing (paused=\" + v.paused + \", readyState=\" + v.readyState + \", track=\" + (tr ? tr.readyState + (tr.muted ? \", muted\" : \"\") : \"none\") + \")\");\n      }\n      if (v.readyState < 2) return;\n      // Copy at most ~30 times per second, whether or not the browser reports a new frame.\n      if (now - S.lastDraw < 30) return;\n      S.lastDraw = now;\n      S.ctx.drawImage(v, 0, 0, S.w, S.h);\n      S.frameId++;\n      // Throttled, self-adjusting detection: never spends more than ~half the time in the model.\n      if (!S.landmarker || now < S.nextDetect) return;\n      try {\n        const t0 = performance.now();\n        const res = S.landmarker.detectForVideo(v, t0);\n        const labels = res.handednesses || res.handedness || [];\n        const out = [];\n        for (let i = 0; i < res.landmarks.length; i++) {\n          const c = labels[i] && labels[i][0] ? labels[i][0].categoryName : \"\";\n          // Model assumes a mirrored (selfie) image; our feed is raw, so swap to get the user's real hand.\n          out.push({ lm: res.landmarks[i], label: c === \"Left\" ? \"Right\" : (c === \"Right\" ? \"Left\" : \"\") });\n        }\n        S.raw = out; S.rawId++;\n        const t1 = performance.now(), dt = t1 - t0;\n        S.detectMs = S.detectMs * 0.8 + dt * 0.2;\n        S.nextDetect = t1 + Math.max(S.minInterval - dt, S.detectMs);\n      } catch (e) { /* ignore a bad frame */ }\n    };\n    loop();\n    console.log(\"[HandTracking] Camera started (\" + S.w + \"x\" + S.h + \")\");\n  } catch (e) {\n    S.error = \"Camera: \" + msg(e); S.starting = false;\n    console.error(\"[HandTracking] \" + S.error, e);\n    return;\n  }\n  // 2) Hand model: local files first (if configured), then the internet\n  try {\n    const cfg = (window.__gdHTC && window.__gdHTC.model) || {};\n    const abs = (u) => new URL(u, document.baseURI).href;\n    const CDN = \"https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14\";\n    const MODEL = \"https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task\";\n    const sources = [];\n    if (cfg.folder) {\n      const f = String(cfg.folder).replace(/\\/+$/, \"\");\n      sources.push({ name: \"local\", mod: abs(f + \"/vision_bundle.mjs\"), wasm: abs(f + \"/wasm\"), model: abs(f + \"/hand_landmarker.task\") });\n    }\n    if (!cfg.folder || cfg.fallback !== false) sources.push({ name: \"internet\", mod: CDN + \"/vision_bundle.mjs\", wasm: CDN + \"/wasm\", model: MODEL });\n    let lmk = null, used = \"\", lastErr = null;\n    for (const src of sources) {\n      try {\n        const vision = await import(src.mod);\n        const fileset = await vision.FilesetResolver.forVisionTasks(src.wasm);\n        const opts = (delegate) => ({ baseOptions: { modelAssetPath: src.model, delegate: delegate }, runningMode: \"VIDEO\", numHands: maxHands });\n        let delegate = \"GPU\";\n        try { lmk = await vision.HandLandmarker.createFromOptions(fileset, opts(\"GPU\")); }\n        catch (e) { delegate = \"CPU\"; lmk = await vision.HandLandmarker.createFromOptions(fileset, opts(\"CPU\")); }\n        used = src.name + \" files, \" + delegate + \" delegate\";\n        break;\n      } catch (e) { lastErr = e; console.warn(\"[HandTracking] Model source '\" + src.name + \"' failed\", e); }\n    }\n    if (!lmk) throw lastErr || new Error(\"No model source available\");\n    if (S.stopped) { lmk.close(); return; }\n    S.landmarker = lmk;\n    S.running = true; S.starting = false;\n    console.log(\"[HandTracking] Hand model loaded (\" + used + \", max \" + (1000 / S.minInterval).toFixed(0) + \" detections/s)\");\n  } catch (e) {\n    S.error = \"Model: \" + msg(e); S.starting = false;\n    console.error(\"[HandTracking] \" + S.error, e);\n  }\n})();\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Maximum number of hands (1-4)",
+          "name": "MaxHands",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": "",
+          "optional": true,
+          "defaultValue": "2"
+        },
+        {
+          "description": "Mirror horizontally (selfie view)",
+          "name": "Mirror",
+          "type": "yesorno",
+          "longDescription": "",
+          "supplementaryInformation": "",
+          "optional": true,
+          "defaultValue": "yes"
+        },
+        {
+          "description": "Max hand detections per second (lower = faster game)",
+          "name": "DetectionFps",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": "",
+          "optional": true,
+          "defaultValue": "30"
+        }
+      ],
+      "objectGroups": [],
+      "group": "Hand tracking"
+    },
+    {
+      "description": "Stops the tracker and releases the webcam.",
+      "fullName": "Stop hand tracking",
+      "functionType": "Action",
+      "name": "StopTracking",
+      "sentence": "Stop hand tracking",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nif (!S) return;\nS.stopped = true; S.running = false; S.starting = false; S.hands = [];\nif (S.raf) cancelAnimationFrame(S.raf);\nif (S.stream) S.stream.getTracks().forEach((t) => t.stop());\nif (S.video && S.video.parentNode) S.video.parentNode.removeChild(S.video);\nif (S.landmarker) { try { S.landmarker.close(); } catch (e) {} }\nS.canvas = null; S.ctx = null; S.texture = null;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [],
+      "objectGroups": [],
+      "group": "Hand tracking"
+    },
+    {
+      "description": "Shows or hides a small webcam preview in the corner of the page.",
+      "fullName": "Show camera preview",
+      "functionType": "Action",
+      "name": "ShowPreview",
+      "sentence": "Show camera preview: _PARAM1_",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst on = (function (v) { return v === true || v === \"yes\" || v === \"true\" || v === 1; })(eventsFunctionContext.getArgument(\"Visible\"));\nif (!S) return;\nS.preview = on;\nif (S.applyPreview) S.applyPreview();\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Visible",
+          "name": "Visible",
+          "type": "yesorno",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        }
+      ],
+      "objectGroups": [],
+      "group": "Hand tracking"
+    },
+    {
+      "description": "True once the camera and model are loaded and tracking is running.",
+      "fullName": "Hand tracking is ready",
+      "functionType": "Condition",
+      "name": "IsReady",
+      "sentence": "Hand tracking is ready",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\neventsFunctionContext.returnValue = !!(S && S.running);\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [],
+      "objectGroups": [],
+      "group": "Hand tracking"
+    },
+    {
+      "description": "True if starting failed (camera denied, no network, etc.). Use ErrorMessage() for details.",
+      "fullName": "Hand tracking failed",
+      "functionType": "Condition",
+      "name": "HasError",
+      "sentence": "Hand tracking failed",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\neventsFunctionContext.returnValue = !!(S && S.error);\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [],
+      "objectGroups": [],
+      "group": "Hand tracking"
+    },
+    {
+      "description": "True if the hand with this index is currently visible.",
+      "fullName": "Hand is detected",
+      "functionType": "Condition",
+      "name": "HandDetected",
+      "sentence": "Hand _PARAM1_ is detected",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst truthy = (v) => v === true || v === \"yes\" || v === \"true\" || v === 1;\nconst hand = (S && S.hands) ? S.hands[Math.floor(A(\"Hand\"))] : null;\nconst dist = (a, b) => Math.hypot((a.x - b.x) * S.w, (a.y - b.y) * S.h);\neventsFunctionContext.returnValue = !!hand;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Hand index (0 = first detected hand)",
+          "name": "Hand",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        }
+      ],
+      "objectGroups": [],
+      "group": "Hand tracking"
+    },
+    {
+      "description": "True if thumb tip and index tip are close together (relative to hand size).",
+      "fullName": "Hand is pinching",
+      "functionType": "Condition",
+      "name": "IsPinching",
+      "sentence": "Hand _PARAM1_ is pinching (threshold _PARAM2_)",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst truthy = (v) => v === true || v === \"yes\" || v === \"true\" || v === 1;\nconst hand = (S && S.hands) ? S.hands[Math.floor(A(\"Hand\"))] : null;\nconst dist = (a, b) => Math.hypot((a.x - b.x) * S.w, (a.y - b.y) * S.h);\nlet r = false;\nif (hand) { const lm = hand.lm; const t = A(\"Threshold\") || 0.25; r = dist(lm[4], lm[8]) / Math.max(1e-6, dist(lm[0], lm[9])) < t; }\neventsFunctionContext.returnValue = r;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Hand index (0 = first detected hand)",
+          "name": "Hand",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        },
+        {
+          "description": "Threshold (lower = tighter pinch)",
+          "name": "Threshold",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": "",
+          "optional": true,
+          "defaultValue": "0.25"
+        }
+      ],
+      "objectGroups": [],
+      "group": "Hand tracking"
+    },
+    {
+      "description": "True if the finger is straight. Finger: 0 thumb, 1 index, 2 middle, 3 ring, 4 pinky.",
+      "fullName": "Finger is extended",
+      "functionType": "Condition",
+      "name": "IsFingerExtended",
+      "sentence": "Finger _PARAM2_ of hand _PARAM1_ is extended",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst truthy = (v) => v === true || v === \"yes\" || v === \"true\" || v === 1;\nconst hand = (S && S.hands) ? S.hands[Math.floor(A(\"Hand\"))] : null;\nconst dist = (a, b) => Math.hypot((a.x - b.x) * S.w, (a.y - b.y) * S.h);\n\nconst isExt = (lm, f) => {\n  if (f === 0) return dist(lm[4], lm[17]) > dist(lm[3], lm[17]) * 1.05;\n  const tip = [0, 8, 12, 16, 20][f], pip = [0, 6, 10, 14, 18][f];\n  return dist(lm[0], lm[tip]) > dist(lm[0], lm[pip]) * 1.1;\n};\neventsFunctionContext.returnValue = !!hand && isExt(hand.lm, Math.floor(A(\"Finger\")));\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Hand index (0 = first detected hand)",
+          "name": "Hand",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        },
+        {
+          "description": "Finger (0 thumb, 1 index, 2 middle, 3 ring, 4 pinky)",
+          "name": "Finger",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        }
+      ],
+      "objectGroups": [],
+      "group": "Hand tracking"
+    },
+    {
+      "description": "Number of hands currently detected.",
+      "fullName": "Number of hands",
+      "functionType": "Expression",
+      "name": "HandCount",
+      "sentence": "",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\neventsFunctionContext.returnValue = S && S.hands ? S.hands.length : 0;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [],
+      "objectGroups": [],
+      "group": "Hand tracking",
+      "expressionType": {
+        "type": "expression"
+      }
+    },
+    {
+      "description": "Landmark X position in game pixels.",
+      "fullName": "Landmark X",
+      "functionType": "Expression",
+      "name": "LandmarkX",
+      "sentence": "",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst truthy = (v) => v === true || v === \"yes\" || v === \"true\" || v === 1;\nconst hand = (S && S.hands) ? S.hands[Math.floor(A(\"Hand\"))] : null;\nconst dist = (a, b) => Math.hypot((a.x - b.x) * S.w, (a.y - b.y) * S.h);\nlet r = 0;\nconst l = hand && hand.lm[Math.floor(A(\"Landmark\"))];\nif (l) {\n    let v = l.x;\n    if (S.mirror) v = 1 - v;\n    r = v * runtimeScene.getGame().getGameResolutionWidth();\n}\neventsFunctionContext.returnValue = r;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Hand index (0 = first detected hand)",
+          "name": "Hand",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        },
+        {
+          "description": "Landmark index (0-20, e.g. 4 = thumb tip, 8 = index tip)",
+          "name": "Landmark",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        }
+      ],
+      "objectGroups": [],
+      "group": "Hand tracking",
+      "expressionType": {
+        "type": "expression"
+      }
+    },
+    {
+      "description": "Palm center X position in game pixels.",
+      "fullName": "Palm center X",
+      "functionType": "Expression",
+      "name": "PalmX",
+      "sentence": "",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst truthy = (v) => v === true || v === \"yes\" || v === \"true\" || v === 1;\nconst hand = (S && S.hands) ? S.hands[Math.floor(A(\"Hand\"))] : null;\nconst dist = (a, b) => Math.hypot((a.x - b.x) * S.w, (a.y - b.y) * S.h);\nlet r = 0;\nif (hand) {\n    let v = [0, 5, 9, 17].reduce((s, i) => s + hand.lm[i].x, 0) / 4;\n    if (S.mirror) v = 1 - v;\n    r = v * runtimeScene.getGame().getGameResolutionWidth();\n}\neventsFunctionContext.returnValue = r;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Hand index (0 = first detected hand)",
+          "name": "Hand",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        }
+      ],
+      "objectGroups": [],
+      "group": "Hand tracking",
+      "expressionType": {
+        "type": "expression"
+      }
+    },
+    {
+      "description": "Landmark Y position in game pixels.",
+      "fullName": "Landmark Y",
+      "functionType": "Expression",
+      "name": "LandmarkY",
+      "sentence": "",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst truthy = (v) => v === true || v === \"yes\" || v === \"true\" || v === 1;\nconst hand = (S && S.hands) ? S.hands[Math.floor(A(\"Hand\"))] : null;\nconst dist = (a, b) => Math.hypot((a.x - b.x) * S.w, (a.y - b.y) * S.h);\nlet r = 0;\nconst l = hand && hand.lm[Math.floor(A(\"Landmark\"))];\nif (l) {\n    let v = l.y;\n    r = v * runtimeScene.getGame().getGameResolutionHeight();\n}\neventsFunctionContext.returnValue = r;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Hand index (0 = first detected hand)",
+          "name": "Hand",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        },
+        {
+          "description": "Landmark index (0-20, e.g. 4 = thumb tip, 8 = index tip)",
+          "name": "Landmark",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        }
+      ],
+      "objectGroups": [],
+      "group": "Hand tracking",
+      "expressionType": {
+        "type": "expression"
+      }
+    },
+    {
+      "description": "Palm center Y position in game pixels.",
+      "fullName": "Palm center Y",
+      "functionType": "Expression",
+      "name": "PalmY",
+      "sentence": "",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst truthy = (v) => v === true || v === \"yes\" || v === \"true\" || v === 1;\nconst hand = (S && S.hands) ? S.hands[Math.floor(A(\"Hand\"))] : null;\nconst dist = (a, b) => Math.hypot((a.x - b.x) * S.w, (a.y - b.y) * S.h);\nlet r = 0;\nif (hand) {\n    let v = [0, 5, 9, 17].reduce((s, i) => s + hand.lm[i].y, 0) / 4;\n    r = v * runtimeScene.getGame().getGameResolutionHeight();\n}\neventsFunctionContext.returnValue = r;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Hand index (0 = first detected hand)",
+          "name": "Hand",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        }
+      ],
+      "objectGroups": [],
+      "group": "Hand tracking",
+      "expressionType": {
+        "type": "expression"
+      }
+    },
+    {
+      "description": "Relative depth (wrist = 0, negative is closer to the camera).",
+      "fullName": "Landmark Z",
+      "functionType": "Expression",
+      "name": "LandmarkZ",
+      "sentence": "",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst truthy = (v) => v === true || v === \"yes\" || v === \"true\" || v === 1;\nconst hand = (S && S.hands) ? S.hands[Math.floor(A(\"Hand\"))] : null;\nconst dist = (a, b) => Math.hypot((a.x - b.x) * S.w, (a.y - b.y) * S.h);\nconst l = hand && hand.lm[Math.floor(A(\"Landmark\"))];\neventsFunctionContext.returnValue = l ? l.z : 0;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Hand index (0 = first detected hand)",
+          "name": "Hand",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        },
+        {
+          "description": "Landmark index (0-20, e.g. 4 = thumb tip, 8 = index tip)",
+          "name": "Landmark",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        }
+      ],
+      "objectGroups": [],
+      "group": "Hand tracking",
+      "expressionType": {
+        "type": "expression"
+      }
+    },
+    {
+      "description": "Thumb-to-index distance relative to hand size (about 0 = touching, 1+ = wide open).",
+      "fullName": "Pinch distance",
+      "functionType": "Expression",
+      "name": "PinchDistance",
+      "sentence": "",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst truthy = (v) => v === true || v === \"yes\" || v === \"true\" || v === 1;\nconst hand = (S && S.hands) ? S.hands[Math.floor(A(\"Hand\"))] : null;\nconst dist = (a, b) => Math.hypot((a.x - b.x) * S.w, (a.y - b.y) * S.h);\neventsFunctionContext.returnValue = hand ? dist(hand.lm[4], hand.lm[8]) / Math.max(1e-6, dist(hand.lm[0], hand.lm[9])) : 0;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Hand index (0 = first detected hand)",
+          "name": "Hand",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        }
+      ],
+      "objectGroups": [],
+      "group": "Hand tracking",
+      "expressionType": {
+        "type": "expression"
+      }
+    },
+    {
+      "description": "Number of straight fingers (0 = fist, 5 = open palm).",
+      "fullName": "Extended finger count",
+      "functionType": "Expression",
+      "name": "ExtendedFingerCount",
+      "sentence": "",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst truthy = (v) => v === true || v === \"yes\" || v === \"true\" || v === 1;\nconst hand = (S && S.hands) ? S.hands[Math.floor(A(\"Hand\"))] : null;\nconst dist = (a, b) => Math.hypot((a.x - b.x) * S.w, (a.y - b.y) * S.h);\n\nconst isExt = (lm, f) => {\n  if (f === 0) return dist(lm[4], lm[17]) > dist(lm[3], lm[17]) * 1.05;\n  const tip = [0, 8, 12, 16, 20][f], pip = [0, 6, 10, 14, 18][f];\n  return dist(lm[0], lm[tip]) > dist(lm[0], lm[pip]) * 1.1;\n};\nlet n = 0;\nif (hand) for (let f = 0; f < 5; f++) if (isExt(hand.lm, f)) n++;\neventsFunctionContext.returnValue = n;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Hand index (0 = first detected hand)",
+          "name": "Hand",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        }
+      ],
+      "objectGroups": [],
+      "group": "Hand tracking",
+      "expressionType": {
+        "type": "expression"
+      }
+    },
+    {
+      "description": "\"Left\" or \"Right\" for the hand with this index.",
+      "fullName": "Hand label",
+      "functionType": "StringExpression",
+      "name": "HandLabel",
+      "sentence": "",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst truthy = (v) => v === true || v === \"yes\" || v === \"true\" || v === 1;\nconst hand = (S && S.hands) ? S.hands[Math.floor(A(\"Hand\"))] : null;\nconst dist = (a, b) => Math.hypot((a.x - b.x) * S.w, (a.y - b.y) * S.h);\neventsFunctionContext.returnValue = hand ? hand.label : \"\";\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Hand index (0 = first detected hand)",
+          "name": "Hand",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        }
+      ],
+      "objectGroups": [],
+      "group": "Hand tracking"
+    },
+    {
+      "description": "Error text if starting failed.",
+      "fullName": "Error message",
+      "functionType": "StringExpression",
+      "name": "ErrorMessage",
+      "sentence": "",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\neventsFunctionContext.returnValue = S ? S.error : \"\";\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [],
+      "objectGroups": [],
+      "group": "Hand tracking"
+    },
+    {
+      "description": "",
+      "fullName": "",
+      "functionType": "Action",
+      "name": "onScenePostEvents",
+      "sentence": "",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "if (typeof PIXI === \"undefined\") return;\nconst S = window.__gdHT;\nconst st = runtimeScene.__htScreens || (runtimeScene.__htScreens = { list: [], tick: 0 });\n// Re-scan for Screen instances only every 20 frames instead of every frame.\nif (st.tick++ % 20 === 0) {\n  let all = [];\n  try {\n    if (runtimeScene.getAdhocListOfAllInstances) all = runtimeScene.getAdhocListOfAllInstances();\n    else if (runtimeScene._instances && runtimeScene._instances.values) all = [].concat.apply([], runtimeScene._instances.values());\n  } catch (e) {}\n  st.list = all.filter((o) => o.type === \"HandTracking::Screen\");\n}\nif (st.list.length === 0) return;\nconst ready = !!(S && !S.stopped && S.canvas && S.frameId > 0);\nfor (const inst of st.list) {\n  if (inst._livingOnScene === false) continue;\n  const cont = inst.getRendererObject && inst.getRendererObject();\n  if (!inst.__htInit) {\n    inst.__htInit = true;\n    // Hide the editor-only placeholder children (any child whose name starts with \"Editor\").\n    try {\n      const cc = inst.getChildrenContainer && inst.getChildrenContainer();\n      const kids = cc && cc.getAdhocListOfAllInstances ? cc.getAdhocListOfAllInstances() : [];\n      for (const k of kids) if (String(k.getName()).indexOf(\"Editor\") === 0) k.hide(true);\n    } catch (e) { console.warn(\"[HandTracking] Could not hide editor placeholder\", e); }\n    console.log(\"[HandTracking] Screen object found (renderer available: \" + !!cont + \")\");\n  }\n  if (!cont) continue;\n  let spr = inst.__htSprite;\n  if (!ready) {\n    if (spr) spr.visible = false;\n    if (S && S.error && !S.__errLogged) { S.__errLogged = true; console.warn(\"[HandTracking] Screen has no feed: \" + S.error); }\n    continue;\n  }\n  if (!S.texture) S.texture = PIXI.Texture.from(S.canvas);\n  if (!spr || spr.destroyed) { spr = inst.__htSprite = new PIXI.Sprite(S.texture); cont.addChild(spr); console.log(\"[HandTracking] Screen is now showing the camera\"); }\n  else if (spr.texture !== S.texture) spr.texture = S.texture;\n  spr.visible = true;\n  const W = inst.getUnscaledWidth ? inst.getUnscaledWidth() : 320;\n  const H = inst.getUnscaledHeight ? inst.getUnscaledHeight() : 240;\n  const sx = W / S.w, sy = H / S.h;\n  spr.scale.set(S.mirror ? -sx : sx, sy);\n  spr.position.set(S.mirror ? W : 0, 0);\n}\n// Upload to the GPU only when the camera produced a new frame.\nif (ready && S.texture && S.texFrame !== S.frameId) {\n  S.texFrame = S.frameId;\n  try {\n    const bt = S.texture.baseTexture, r = bt.resource;\n    if (r && r.update) r.update(); else bt.update();\n    if (typeof bt.dirtyId === \"number\") bt.dirtyId++;\n  } catch (e) {}\n}\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [],
+      "objectGroups": []
+    },
+    {
+      "description": "Defines a custom gesture by finger states: 5 characters for thumb, index, middle, ring, pinky. 1 = extended, 0 = curled, x = don't care.",
+      "fullName": "Define gesture from finger pattern",
+      "functionType": "Action",
+      "name": "DefineGesture",
+      "sentence": "Define gesture _PARAM1_ as finger pattern _PARAM2_",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\n\nconst name = String(A(\"Name\") || \"\").trim();\nif (!name) return;\nlet pat = String(A(\"Pattern\") || \"\").trim().toLowerCase().replace(/[^01]/g, \"x\");\nwhile (pat.length < 5) pat += \"x\";\nsetDef({ name: name, pattern: pat.slice(0, 5) });\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Gesture name",
+          "name": "Name",
+          "type": "string",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        },
+        {
+          "description": "Pattern (thumb to pinky, e.g. 01100)",
+          "name": "Pattern",
+          "type": "string",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        }
+      ],
+      "objectGroups": [],
+      "group": "Gestures"
+    },
+    {
+      "description": "Saves the current pose of a visible hand as a custom gesture (works for any hand orientation and either hand).",
+      "fullName": "Record gesture from a hand",
+      "functionType": "Action",
+      "name": "RecordGesture",
+      "sentence": "Record the pose of hand _PARAM2_ as gesture _PARAM1_ (tolerance _PARAM3_)",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\n\nconst dist = (a, b) => Math.hypot((a.x - b.x) * S.w, (a.y - b.y) * S.h);\nconst isExt = (lm, f) => {\n  if (f === 0) return dist(lm[4], lm[17]) > dist(lm[3], lm[17]) * 1.05;\n  const tip = [0, 8, 12, 16, 20][f], pip = [0, 6, 10, 14, 18][f];\n  return dist(lm[0], lm[tip]) > dist(lm[0], lm[pip]) * 1.1;\n};\nconst norm = (lm) => {\n  const p = lm.map((l) => [l.x * S.w, l.y * S.h]);\n  const vx = p[9][0] - p[0][0], vy = p[9][1] - p[0][1];\n  const len = Math.hypot(vx, vy) || 1;\n  const th = Math.atan2(vx, -vy), c = Math.cos(th), s = Math.sin(th);\n  return p.map((q) => {\n    const x = (q[0] - p[0][0]) / len, y = (q[1] - p[0][1]) / len;\n    return [x * c + y * s, -x * s + y * c];\n  });\n};\n\nconst hand = S && S.hands ? S.hands[Math.floor(A(\"Hand\"))] : null;\nconst name = String(A(\"Name\") || \"\").trim();\nif (!hand || !name) return;\nconst tol = Number(A(\"Tolerance\")) || 0.25;\nconst template = norm(hand.lm).map((q) => [Math.round(q[0] * 1e4) / 1e4, Math.round(q[1] * 1e4) / 1e4]);\nsetDef({ name: name, template: template, tol: tol });\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Gesture name",
+          "name": "Name",
+          "type": "string",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        },
+        {
+          "description": "Hand index (0 = first detected hand)",
+          "name": "Hand",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        },
+        {
+          "description": "Tolerance (lower = stricter)",
+          "name": "Tolerance",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": "",
+          "optional": true,
+          "defaultValue": "0.25"
+        }
+      ],
+      "objectGroups": [],
+      "group": "Gestures"
+    },
+    {
+      "description": "Removes all custom gestures and combos (built-in gestures stay).",
+      "fullName": "Clear custom gestures and combos",
+      "functionType": "Action",
+      "name": "ClearGestures",
+      "sentence": "Clear custom gestures and combos",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\nG.defs = []; G.combos = [];\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [],
+      "objectGroups": [],
+      "group": "Gestures"
+    },
+    {
+      "description": "Number of frames a pose must be held before it counts as a gesture (reduces flicker).",
+      "fullName": "Set gesture stability",
+      "functionType": "Action",
+      "name": "SetGestureHold",
+      "sentence": "Set gesture stability to _PARAM1_ frames",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\nG.hold = Math.max(1, Math.floor(A(\"Frames\")) || 3);\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Frames",
+          "name": "Frames",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": "",
+          "optional": true,
+          "defaultValue": "3"
+        }
+      ],
+      "objectGroups": [],
+      "group": "Gestures"
+    },
+    {
+      "description": "Loads custom gestures and combos from text produced by ExportGestures().",
+      "fullName": "Import custom gestures",
+      "functionType": "Action",
+      "name": "ImportGestures",
+      "sentence": "Import custom gestures from _PARAM1_",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\n\ntry {\n  const arr = JSON.parse(String(A(\"Json\") || \"[]\"));\n  if (Array.isArray(arr)) for (const d of arr) {\n    if (!d || !d.name) continue;\n    if (Array.isArray(d.steps)) {\n      G.combos = G.combos.filter((c) => !same(c.name, d.name));\n      G.combos.push({ id: ++G.cid, name: d.name, steps: d.steps.map((s) => String(s).toLowerCase()), gap: Number(d.gap) || 1500 });\n    } else if (typeof d.pattern === \"string\" || Array.isArray(d.template)) setDef(d);\n  }\n} catch (e) { console.error(\"[HandTracking] Invalid gesture JSON\", e); }\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Gesture data",
+          "name": "Json",
+          "type": "string",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        }
+      ],
+      "objectGroups": [],
+      "group": "Gestures"
+    },
+    {
+      "description": "True while the hand holds the gesture. Built-in: Fist, Open palm, Point, Peace, Rock, Three, OK, Thumbs up, Thumbs down.",
+      "fullName": "Hand is making gesture",
+      "functionType": "Condition",
+      "name": "HandMakingGesture",
+      "sentence": "Hand _PARAM1_ is making gesture _PARAM2_",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\nconst hs = HS(A(\"Hand\"));\neventsFunctionContext.returnValue = !!hs && same(hs.cur, A(\"Name\"));\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Hand index (0 = first detected hand)",
+          "name": "Hand",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        },
+        {
+          "description": "Gesture name",
+          "name": "Name",
+          "type": "string",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        }
+      ],
+      "objectGroups": [],
+      "group": "Gestures"
+    },
+    {
+      "description": "True only on the frame the hand begins the gesture.",
+      "fullName": "Hand started gesture",
+      "functionType": "Condition",
+      "name": "GestureStarted",
+      "sentence": "Hand _PARAM1_ just started gesture _PARAM2_",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\nconst hs = HS(A(\"Hand\"));\neventsFunctionContext.returnValue = !!hs && same(hs.started, A(\"Name\"));\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Hand index (0 = first detected hand)",
+          "name": "Hand",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        },
+        {
+          "description": "Gesture name",
+          "name": "Name",
+          "type": "string",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        }
+      ],
+      "objectGroups": [],
+      "group": "Gestures"
+    },
+    {
+      "description": "Name of the gesture the hand is making (empty if none).",
+      "fullName": "Current gesture name",
+      "functionType": "StringExpression",
+      "name": "GestureName",
+      "sentence": "",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\nconst hs = HS(A(\"Hand\"));\neventsFunctionContext.returnValue = hs ? hs.cur : \"\";\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Hand index (0 = first detected hand)",
+          "name": "Hand",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        }
+      ],
+      "objectGroups": [],
+      "group": "Gestures"
+    },
+    {
+      "description": "Custom gestures and combos as text, to store in a variable or storage and reload with Import.",
+      "fullName": "Export custom gestures",
+      "functionType": "StringExpression",
+      "name": "ExportGestures",
+      "sentence": "",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\neventsFunctionContext.returnValue = JSON.stringify(G.defs.concat(G.combos.map((c) => ({ name: c.name, steps: c.steps, gap: c.gap }))));\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [],
+      "objectGroups": [],
+      "group": "Gestures"
+    },
+    {
+      "description": "",
+      "fullName": "",
+      "functionType": "Action",
+      "name": "onScenePreEvents",
+      "sentence": "",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\n\nconst dist = (a, b) => Math.hypot((a.x - b.x) * S.w, (a.y - b.y) * S.h);\nconst isExt = (lm, f) => {\n  if (f === 0) return dist(lm[4], lm[17]) > dist(lm[3], lm[17]) * 1.05;\n  const tip = [0, 8, 12, 16, 20][f], pip = [0, 6, 10, 14, 18][f];\n  return dist(lm[0], lm[tip]) > dist(lm[0], lm[pip]) * 1.1;\n};\nconst norm = (lm) => {\n  const p = lm.map((l) => [l.x * S.w, l.y * S.h]);\n  const vx = p[9][0] - p[0][0], vy = p[9][1] - p[0][1];\n  const len = Math.hypot(vx, vy) || 1;\n  const th = Math.atan2(vx, -vy), c = Math.cos(th), s = Math.sin(th);\n  return p.map((q) => {\n    const x = (q[0] - p[0][0]) / len, y = (q[1] - p[0][1]) / len;\n    return [x * c + y * s, -x * s + y * c];\n  });\n};\n\nif (!window.__gdHTU) {\n  const u = {};\n  u.dist = (a, b) => { const s = window.__gdHT; return Math.hypot((a.x - b.x) * s.w, (a.y - b.y) * s.h); };\n  u.pinchRatio = (lm) => u.dist(lm[4], lm[8]) / Math.max(1e-6, u.dist(lm[0], lm[9]));\n  window.__gdHTU = u;\n}\nconst now = performance.now();\nG.dt = G.now ? Math.min(0.1, Math.max(0.001, (now - G.now) / 1000)) : 0.016;\nG.now = now;\nif (!S || !S.running || S.stopped) { G.two = null; return; }\n\nconst recognize = (hand) => {\n  const lm = hand.lm;\n  const ext = [0, 1, 2, 3, 4].map((f) => isExt(lm, f));\n  const pinch = dist(lm[4], lm[8]) / Math.max(1e-6, dist(lm[0], lm[9])) < 0.25;\n  let nrm = null;\n  for (const d of G.defs) {\n    if (d.pattern) {\n      let ok = true;\n      for (let i = 0; i < 5; i++) {\n        const c = d.pattern[i];\n        if ((c === \"1\" && !ext[i]) || (c === \"0\" && ext[i])) { ok = false; break; }\n      }\n      if (ok) return d.name;\n    } else if (d.template) {\n      nrm = nrm || norm(lm);\n      let a = 0, b = 0;\n      for (let i = 0; i < 21; i++) {\n        const t = d.template[i], q = nrm[i];\n        a += Math.hypot(q[0] - t[0], q[1] - t[1]);\n        b += Math.hypot(-q[0] - t[0], q[1] - t[1]);\n      }\n      if (Math.min(a, b) / 21 < (d.tol || 0.25)) return d.name;\n    }\n  }\n  if (pinch && ext[2] && ext[3] && ext[4]) return \"OK\";\n  if (!ext[1] && !ext[2] && !ext[3] && !ext[4]) {\n    if (ext[0] && lm[4].y < Math.min(lm[5].y, lm[9].y) - 0.05) return \"Thumbs up\";\n    if (ext[0] && lm[4].y > Math.max(lm[5].y, lm[17].y) + 0.05) return \"Thumbs down\";\n    return \"Fist\";\n  }\n  if (ext[0] && ext[1] && ext[2] && ext[3] && ext[4]) return \"Open palm\";\n  if (ext[1] && ext[2] && ext[3] && !ext[4]) return \"Three\";\n  if (ext[1] && ext[2] && !ext[3] && !ext[4]) return \"Peace\";\n  if (ext[1] && ext[4] && !ext[2] && !ext[3]) return \"Rock\";\n  if (ext[1] && !ext[2] && !ext[3] && !ext[4]) return \"Point\";\n  return \"\";\n};\n\n// 1) New raw detections arrived: keep every hand's identity (filter, gesture and motion state) stable.\nif (S.rawId !== S.seenRaw) {\n  S.seenRaw = S.rawId;\n  const inc = (S.raw || []).map((h) => ({ raw: h.lm, label: h.label }));\n  const prev = S.hands || [];\n  const pairs = [];\n  for (let i = 0; i < prev.length; i++) for (let j = 0; j < inc.length; j++) {\n    const a = prev[i].raw[0], b = inc[j].raw[0];\n    pairs.push([Math.hypot(a.x - b.x, a.y - b.y), i, j]);\n  }\n  pairs.sort((p, q) => p[0] - q[0]);\n  const usedP = {}, usedI = {}, assigned = [];\n  for (const pr of pairs) if (pr[0] < 0.35 && !usedP[pr[1]] && !usedI[pr[2]]) { usedP[pr[1]] = usedI[pr[2]] = true; assigned.push([pr[1], pr[2]]); }\n  assigned.sort((p, q) => p[0] - q[0]);\n  const next = [];\n  for (const as of assigned) { const nh = inc[as[1]], old = prev[as[0]]; nh.fs = old.fs; nh.hs = old.hs; nh.lm = old.lm; next.push(nh); }\n  for (let j = 0; j < inc.length; j++) if (!usedI[j]) next.push(inc[j]);\n  S.hands = next;\n}\n\n// 2) Every game frame: smooth (One Euro filter), recognise gestures, track motion.\nconst sm = Math.max(0, Math.min(1, Number(C.smooth) || 0));\nconst minC = 0.4 + (1 - sm) * (1 - sm) * 14, beta = 6, dt = G.dt;\nconst aOf = (cut) => 1 / (1 + (1 / (2 * Math.PI * cut)) / dt);\nconst aD = aOf(1.0);\nconst hands = S.hands;\nfor (let h = 0; h < hands.length; h++) {\n  const hand = hands[h];\n  if (!hand.fs) hand.fs = { v: new Float64Array(63), d: new Float64Array(63), init: false };\n  if (!hand.lm) { hand.lm = []; for (let i = 0; i < 21; i++) hand.lm.push({ x: 0, y: 0, z: 0 }); }\n  if (!hand.hs) hand.hs = { cur: \"\", cand: \"\", cnt: 0, since: now, hist: [], waveUntil: 0, waving: false, waveStart: false, lastSwipe: -1e9, cs: {}, done: [], vx: 0, vy: 0, px: 0, py: 0, angle: 0, started: \"\", swipe: \"\" };\n  const fs = hand.fs, raw = hand.raw, lm = hand.lm, v = fs.v, d = fs.d, hs = hand.hs;\n  for (let i = 0; i < 21; i++) {\n    const r = raw[i], k = i * 3;\n    if (sm < 0.001 || !fs.init) { v[k] = r.x; v[k + 1] = r.y; v[k + 2] = r.z; d[k] = d[k + 1] = d[k + 2] = 0; }\n    else {\n      for (let c = 0; c < 3; c++) {\n        const rv = c === 0 ? r.x : (c === 1 ? r.y : r.z);\n        const dx = (rv - v[k + c]) / dt;\n        d[k + c] += aD * (dx - d[k + c]);\n        v[k + c] += aOf(minC + beta * Math.abs(d[k + c])) * (rv - v[k + c]);\n      }\n    }\n    lm[i].x = v[k]; lm[i].y = v[k + 1]; lm[i].z = v[k + 2];\n  }\n  fs.init = true;\n\n  // gesture (debounced)\n  hs.started = \"\"; hs.swipe = \"\"; hs.waveStart = false; hs.done = [];\n  if (hand.nameRaw !== S.rawId || hand.nameDefs !== G.defs) { hand.nameRaw = S.rawId; hand.nameDefs = G.defs; hand.name = recognize(hand); }\n  const nm = hand.name || \"\";\n  if (nm === hs.cand) hs.cnt++; else { hs.cand = nm; hs.cnt = 1; }\n  if (hs.cnt >= G.hold && hs.cur !== nm) { hs.cur = nm; hs.since = now; if (nm) hs.started = nm; }\n\n  // palm position (as displayed: mirrored if mirror is on), history, velocity\n  let px = 0, py = 0;\n  for (const i of [0, 5, 9, 17]) { px += lm[i].x; py += lm[i].y; }\n  px /= 4; py /= 4;\n  if (S.mirror) px = 1 - px;\n  hs.px = px; hs.py = py;\n  const hist = hs.hist;\n  hist.push({ t: now, x: px, y: py });\n  while (hist.length && now - hist[0].t > 1500) hist.shift();\n  let ref = null;\n  for (let k = hist.length - 1; k >= 0; k--) if (now - hist[k].t >= 100) { ref = hist[k]; break; }\n  if (ref) { const T = (now - ref.t) / 1000; hs.vx = (px - ref.x) / T; hs.vy = (py - ref.y) / T; } else { hs.vx = 0; hs.vy = 0; }\n\n  // wave: count direction reversals of horizontal movement in the last 1.2 s\n  let rev = 0, dir = 0, ext = px;\n  { let first = true; const amp = 0.05;\n    for (const s of hist) {\n      if (now - s.t > 1200) continue;\n      const x = s.x;\n      if (first) { ext = x; first = false; continue; }\n      if (dir === 0) { if (x > ext + amp) { dir = 1; ext = x; } else if (x < ext - amp) { dir = -1; ext = x; } }\n      else if (dir === 1) { if (x > ext) ext = x; else if (x < ext - amp) { dir = -1; ext = x; rev++; } }\n      else { if (x < ext) ext = x; else if (x > ext + amp) { dir = 1; ext = x; rev++; } }\n    } }\n  const wasWaving = hs.waving;\n  if (rev >= 3) hs.waveUntil = now + 400;\n  hs.waving = now < hs.waveUntil;\n  hs.waveStart = hs.waving && !wasWaving;\n\n  // swipe: fast, mostly straight movement over a short window (not while waving)\n  if (rev < 2 && now - hs.lastSwipe > C.swipeCooldown) {\n    let first = null;\n    for (const s of hist) if (now - s.t <= C.swipeMs) { first = s; break; }\n    if (first && first !== hist[hist.length - 1]) {\n      const dx = px - first.x, dy = py - first.y, ax = Math.abs(dx), ay = Math.abs(dy);\n      if (Math.max(ax, ay) >= C.swipeDist && (ax > ay * 2 || ay > ax * 2)) {\n        hs.swipe = ax > ay ? (dx > 0 ? \"Right\" : \"Left\") : (dy > 0 ? \"Down\" : \"Up\");\n        hs.lastSwipe = now;\n        hist.length = 0; hist.push({ t: now, x: px, y: py });\n      }\n    }\n  }\n\n  // roll angle of the hand in the image plane: 0 = fingers up, positive = clockwise\n  { let ax2 = (lm[9].x - lm[0].x) * S.w; const ay2 = (lm[9].y - lm[0].y) * S.h; if (S.mirror) ax2 = -ax2; hs.angle = Math.atan2(ax2, -ay2) * 180 / Math.PI; }\n\n  // combos: gesture starts, swipes and waves are the \"steps\"\n  const evs = [];\n  if (hs.started) evs.push(hs.started.toLowerCase());\n  if (hs.swipe) evs.push(\"swipe \" + hs.swipe.toLowerCase());\n  if (hs.waveStart) evs.push(\"wave\");\n  for (const cb of G.combos) {\n    let st = hs.cs[cb.id];\n    if (!st) st = hs.cs[cb.id] = { i: 0, t: 0 };\n    if (st.i > 0 && now - st.t > cb.gap) st.i = 0;\n    for (const tok of evs) if (tok === cb.steps[st.i]) { st.i++; st.t = now; if (st.i >= cb.steps.length) { st.i = 0; hs.done.push(cb.name); } }\n  }\n}\n\n// 3) Two-hand metrics (left-most hand on screen is \"A\")\nif (hands.length >= 2 && hands[0].hs && hands[1].hs) {\n  let a = hands[0].hs, b = hands[1].hs;\n  if (a.px > b.px) { const t = a; a = b; b = t; }\n  G.two = { ax: a.px, ay: a.py, bx: b.px, by: b.py };\n} else G.two = null;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [],
+      "objectGroups": []
+    },
+    {
+      "description": "Smooths hand movement (One Euro filter). 0 = off (raw, twitchy), 1 = very smooth (more lag). Applies to every hand value.",
+      "fullName": "Set smoothing",
+      "functionType": "Action",
+      "name": "SetSmoothing",
+      "sentence": "Set hand smoothing to _PARAM1_ (0 to 1)",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\nC.smooth = Math.max(0, Math.min(1, Number(A(\"Amount\")) || 0));\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Smoothing amount (0 to 1)",
+          "name": "Amount",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": "",
+          "optional": true,
+          "defaultValue": "0.4"
+        }
+      ],
+      "objectGroups": [],
+      "group": "Smoothing"
+    },
+    {
+      "description": "Tunes swipes: minimum travel (fraction of the camera frame), time window and cooldown.",
+      "fullName": "Configure swipe detection",
+      "functionType": "Action",
+      "name": "ConfigureMotion",
+      "sentence": "Configure swipes: distance _PARAM1_, within _PARAM2_ ms, cooldown _PARAM3_ ms",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\nC.swipeDist = Math.max(0.05, Number(A(\"Distance\")) || 0.25);\nC.swipeMs = Math.max(80, Number(A(\"Time\")) || 350);\nC.swipeCooldown = Math.max(0, Number(A(\"Cooldown\")) || 600);\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Minimum distance (0-1 of the camera frame)",
+          "name": "Distance",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": "",
+          "optional": true,
+          "defaultValue": "0.25"
+        },
+        {
+          "description": "Time window (ms)",
+          "name": "Time",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": "",
+          "optional": true,
+          "defaultValue": "350"
+        },
+        {
+          "description": "Cooldown between swipes (ms)",
+          "name": "Cooldown",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": "",
+          "optional": true,
+          "defaultValue": "600"
+        }
+      ],
+      "objectGroups": [],
+      "group": "Motion"
+    },
+    {
+      "description": "True on the frame a swipe is detected. Direction: Left, Right, Up, Down or Any (as seen on screen).",
+      "fullName": "Hand swiped",
+      "functionType": "Condition",
+      "name": "HandSwiped",
+      "sentence": "Hand _PARAM1_ swiped _PARAM2_",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\nconst hs = HS(A(\"Hand\"));\nconst sw = hs ? hs.swipe : \"\";\nconst d = String(A(\"Direction\") || \"Any\").trim().toLowerCase();\neventsFunctionContext.returnValue = !!sw && (d === \"any\" || d === \"\" || d === sw.toLowerCase());\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Hand index (0 = first detected hand)",
+          "name": "Hand",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        },
+        {
+          "description": "Direction (Left, Right, Up, Down or Any)",
+          "name": "Direction",
+          "type": "string",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        }
+      ],
+      "objectGroups": [],
+      "group": "Motion"
+    },
+    {
+      "description": "True while the hand is waving side to side.",
+      "fullName": "Hand is waving",
+      "functionType": "Condition",
+      "name": "HandIsWaving",
+      "sentence": "Hand _PARAM1_ is waving",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\nconst hs = HS(A(\"Hand\"));\neventsFunctionContext.returnValue = !!hs && hs.waving;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Hand index (0 = first detected hand)",
+          "name": "Hand",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        }
+      ],
+      "objectGroups": [],
+      "group": "Motion"
+    },
+    {
+      "description": "True only on the frame the hand starts waving.",
+      "fullName": "Hand started waving",
+      "functionType": "Condition",
+      "name": "HandStartedWaving",
+      "sentence": "Hand _PARAM1_ started waving",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\nconst hs = HS(A(\"Hand\"));\neventsFunctionContext.returnValue = !!hs && hs.waveStart;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Hand index (0 = first detected hand)",
+          "name": "Hand",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        }
+      ],
+      "objectGroups": [],
+      "group": "Motion"
+    },
+    {
+      "description": "\"Left\", \"Right\", \"Up\" or \"Down\" on the frame a swipe happens, otherwise empty.",
+      "fullName": "Swipe direction",
+      "functionType": "StringExpression",
+      "name": "SwipeDirection",
+      "sentence": "",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\nconst hs = HS(A(\"Hand\"));\neventsFunctionContext.returnValue = hs ? hs.swipe : \"\";\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Hand index (0 = first detected hand)",
+          "name": "Hand",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        }
+      ],
+      "objectGroups": [],
+      "group": "Motion"
+    },
+    {
+      "description": "Palm speed in game pixels per second.",
+      "fullName": "Hand speed",
+      "functionType": "Expression",
+      "name": "HandSpeed",
+      "sentence": "",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\nconst gw = runtimeScene.getGame().getGameResolutionWidth(), gh = runtimeScene.getGame().getGameResolutionHeight();\nconst hs = HS(A(\"Hand\"));\neventsFunctionContext.returnValue = hs ? Math.hypot(hs.vx * gw, hs.vy * gh) : 0;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Hand index (0 = first detected hand)",
+          "name": "Hand",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        }
+      ],
+      "objectGroups": [],
+      "group": "Motion",
+      "expressionType": {
+        "type": "expression"
+      }
+    },
+    {
+      "description": "Horizontal palm velocity in game pixels per second (positive = right on screen).",
+      "fullName": "Hand velocity X",
+      "functionType": "Expression",
+      "name": "HandVelocityX",
+      "sentence": "",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\nconst gw = runtimeScene.getGame().getGameResolutionWidth(), gh = runtimeScene.getGame().getGameResolutionHeight();\nconst hs = HS(A(\"Hand\"));\neventsFunctionContext.returnValue = hs ? hs.vx * gw : 0;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Hand index (0 = first detected hand)",
+          "name": "Hand",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        }
+      ],
+      "objectGroups": [],
+      "group": "Motion",
+      "expressionType": {
+        "type": "expression"
+      }
+    },
+    {
+      "description": "Vertical palm velocity in game pixels per second (positive = down on screen).",
+      "fullName": "Hand velocity Y",
+      "functionType": "Expression",
+      "name": "HandVelocityY",
+      "sentence": "",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\nconst gw = runtimeScene.getGame().getGameResolutionWidth(), gh = runtimeScene.getGame().getGameResolutionHeight();\nconst hs = HS(A(\"Hand\"));\neventsFunctionContext.returnValue = hs ? hs.vy * gh : 0;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Hand index (0 = first detected hand)",
+          "name": "Hand",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        }
+      ],
+      "objectGroups": [],
+      "group": "Motion",
+      "expressionType": {
+        "type": "expression"
+      }
+    },
+    {
+      "description": "Direction of palm movement in degrees (0 = right, 90 = down).",
+      "fullName": "Hand movement direction",
+      "functionType": "Expression",
+      "name": "HandDirection",
+      "sentence": "",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\nconst gw = runtimeScene.getGame().getGameResolutionWidth(), gh = runtimeScene.getGame().getGameResolutionHeight();\nconst hs = HS(A(\"Hand\"));\neventsFunctionContext.returnValue = hs ? (Math.atan2(hs.vy * gh, hs.vx * gw) * 180 / Math.PI + 360) % 360 : 0;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Hand index (0 = first detected hand)",
+          "name": "Hand",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        }
+      ],
+      "objectGroups": [],
+      "group": "Motion",
+      "expressionType": {
+        "type": "expression"
+      }
+    },
+    {
+      "description": "Tilt of the hand in the image: 0 = fingers up, positive = clockwise, range -180 to 180.",
+      "fullName": "Hand angle (roll)",
+      "functionType": "Expression",
+      "name": "HandAngle",
+      "sentence": "",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\nconst hs = HS(A(\"Hand\"));\neventsFunctionContext.returnValue = hs ? hs.angle : 0;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Hand index (0 = first detected hand)",
+          "name": "Hand",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        }
+      ],
+      "objectGroups": [],
+      "group": "Motion",
+      "expressionType": {
+        "type": "expression"
+      }
+    },
+    {
+      "description": "True while the hand has been continuously making the gesture for at least this many seconds.",
+      "fullName": "Gesture held for a time",
+      "functionType": "Condition",
+      "name": "GestureHeld",
+      "sentence": "Hand _PARAM1_ has held gesture _PARAM2_ for _PARAM3_ seconds",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\nconst hs = HS(A(\"Hand\"));\neventsFunctionContext.returnValue = !!hs && same(hs.cur, A(\"Name\")) && (G.now - hs.since) >= (Number(A(\"Seconds\")) || 0) * 1000;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Hand index (0 = first detected hand)",
+          "name": "Hand",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        },
+        {
+          "description": "Gesture name",
+          "name": "Name",
+          "type": "string",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        },
+        {
+          "description": "Seconds",
+          "name": "Seconds",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        }
+      ],
+      "objectGroups": [],
+      "group": "Gestures"
+    },
+    {
+      "description": "True only on the frame the gesture has been held long enough (use for one-shot triggers).",
+      "fullName": "Gesture hold completed",
+      "functionType": "Condition",
+      "name": "GestureHoldCompleted",
+      "sentence": "Hand _PARAM1_ just finished holding gesture _PARAM2_ for _PARAM3_ seconds",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\nconst hs = HS(A(\"Hand\"));\nconst need = (Number(A(\"Seconds\")) || 0) * 1000;\nconst held = hs ? G.now - hs.since : 0;\neventsFunctionContext.returnValue = !!hs && same(hs.cur, A(\"Name\")) && held >= need && held - G.dt * 1000 < need;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Hand index (0 = first detected hand)",
+          "name": "Hand",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        },
+        {
+          "description": "Gesture name",
+          "name": "Name",
+          "type": "string",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        },
+        {
+          "description": "Seconds",
+          "name": "Seconds",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        }
+      ],
+      "objectGroups": [],
+      "group": "Gestures"
+    },
+    {
+      "description": "Seconds the hand has been making its current gesture.",
+      "fullName": "Gesture hold time",
+      "functionType": "Expression",
+      "name": "GestureHoldTime",
+      "sentence": "",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\nconst hs = HS(A(\"Hand\"));\neventsFunctionContext.returnValue = hs && hs.cur ? (G.now - hs.since) / 1000 : 0;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Hand index (0 = first detected hand)",
+          "name": "Hand",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        }
+      ],
+      "objectGroups": [],
+      "group": "Gestures",
+      "expressionType": {
+        "type": "expression"
+      }
+    },
+    {
+      "description": "Defines a sequence. Steps are separated by > and can be gestures (\"Fist\"), \"Swipe Left/Right/Up/Down\" or \"Wave\".",
+      "fullName": "Define gesture combo",
+      "functionType": "Action",
+      "name": "DefineCombo",
+      "sentence": "Define combo _PARAM1_ as _PARAM2_ (max _PARAM3_ s between steps)",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\n\nconst name = String(A(\"Name\") || \"\").trim();\nconst steps = String(A(\"Sequence\") || \"\").split(/[>,]/).map((s) => s.trim().toLowerCase().replace(/\\s+/g, \" \")).filter(Boolean);\nif (!name || steps.length < 1) return;\nconst gap = Math.max(0.1, Number(A(\"MaxGap\")) || 1.5) * 1000;\nG.combos = G.combos.filter((c) => !same(c.name, name));\nG.combos.push({ id: ++G.cid, name: name, steps: steps, gap: gap });\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Gesture name",
+          "name": "Name",
+          "type": "string",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        },
+        {
+          "description": "Sequence (e.g. Fist > Open palm > Swipe Right)",
+          "name": "Sequence",
+          "type": "string",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        },
+        {
+          "description": "Max seconds between steps",
+          "name": "MaxGap",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": "",
+          "optional": true,
+          "defaultValue": "1.5"
+        }
+      ],
+      "objectGroups": [],
+      "group": "Gestures"
+    },
+    {
+      "description": "True on the frame the hand completes the combo.",
+      "fullName": "Combo completed",
+      "functionType": "Condition",
+      "name": "ComboCompleted",
+      "sentence": "Hand _PARAM1_ completed combo _PARAM2_",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\nconst hs = HS(A(\"Hand\"));\neventsFunctionContext.returnValue = !!hs && hs.done.some((n) => same(n, A(\"Name\")));\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Hand index (0 = first detected hand)",
+          "name": "Hand",
+          "type": "expression",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        },
+        {
+          "description": "Gesture name",
+          "name": "Name",
+          "type": "string",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        }
+      ],
+      "objectGroups": [],
+      "group": "Gestures"
+    },
+    {
+      "description": "True when at least two hands are detected.",
+      "fullName": "Two hands are visible",
+      "functionType": "Condition",
+      "name": "TwoHandsVisible",
+      "sentence": "Two hands are visible",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\neventsFunctionContext.returnValue = !!G.two;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [],
+      "objectGroups": [],
+      "group": "Two hands"
+    },
+    {
+      "description": "Remembers the current distance, angle and center of the two hands as the starting point for TwoHandScale(), TwoHandRotation() and TwoHandOffset.",
+      "fullName": "Start two-hand control",
+      "functionType": "Action",
+      "name": "StartTwoHandControl",
+      "sentence": "Start two-hand control (remember the current hand positions)",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\nconst gw = runtimeScene.getGame().getGameResolutionWidth(), gh = runtimeScene.getGame().getGameResolutionHeight();\nconst t = G.two;\nif (!t) { G.ref = null; return; }\nconst dx = (t.bx - t.ax) * gw, dy = (t.by - t.ay) * gh;\nG.ref = { dist: Math.hypot(dx, dy), angle: Math.atan2(dy, dx) * 180 / Math.PI, cx: (t.ax + t.bx) / 2 * gw, cy: (t.ay + t.by) / 2 * gh };\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [],
+      "objectGroups": [],
+      "group": "Two hands"
+    },
+    {
+      "description": "Distance between the two palms in game pixels (0 if fewer than two hands).",
+      "fullName": "Distance between hands",
+      "functionType": "Expression",
+      "name": "HandsDistance",
+      "sentence": "",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\nconst gw = runtimeScene.getGame().getGameResolutionWidth(), gh = runtimeScene.getGame().getGameResolutionHeight();\nconst t = G.two;\neventsFunctionContext.returnValue = t ? Math.hypot((t.bx - t.ax) * gw, (t.by - t.ay) * gh) : 0;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [],
+      "objectGroups": [],
+      "group": "Two hands",
+      "expressionType": {
+        "type": "expression"
+      }
+    },
+    {
+      "description": "Angle of the line from the left hand to the right hand in degrees (0 = level, positive = clockwise).",
+      "fullName": "Angle between hands",
+      "functionType": "Expression",
+      "name": "HandsAngle",
+      "sentence": "",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\nconst gw = runtimeScene.getGame().getGameResolutionWidth(), gh = runtimeScene.getGame().getGameResolutionHeight();\nconst t = G.two;\neventsFunctionContext.returnValue = t ? Math.atan2((t.by - t.ay) * gh, (t.bx - t.ax) * gw) * 180 / Math.PI : 0;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [],
+      "objectGroups": [],
+      "group": "Two hands",
+      "expressionType": {
+        "type": "expression"
+      }
+    },
+    {
+      "description": "X position halfway between the two palms, in game pixels.",
+      "fullName": "Center X between hands",
+      "functionType": "Expression",
+      "name": "HandsCenterX",
+      "sentence": "",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\nconst gw = runtimeScene.getGame().getGameResolutionWidth(), gh = runtimeScene.getGame().getGameResolutionHeight();\nconst t = G.two;\neventsFunctionContext.returnValue = t ? (t.ax + t.bx) / 2 * gw : 0;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [],
+      "objectGroups": [],
+      "group": "Two hands",
+      "expressionType": {
+        "type": "expression"
+      }
+    },
+    {
+      "description": "Y position halfway between the two palms, in game pixels.",
+      "fullName": "Center Y between hands",
+      "functionType": "Expression",
+      "name": "HandsCenterY",
+      "sentence": "",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\nconst gw = runtimeScene.getGame().getGameResolutionWidth(), gh = runtimeScene.getGame().getGameResolutionHeight();\nconst t = G.two;\neventsFunctionContext.returnValue = t ? (t.ay + t.by) / 2 * gh : 0;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [],
+      "objectGroups": [],
+      "group": "Two hands",
+      "expressionType": {
+        "type": "expression"
+      }
+    },
+    {
+      "description": "Current hand distance divided by the distance at 'Start two-hand control' (1 = unchanged).",
+      "fullName": "Two-hand scale",
+      "functionType": "Expression",
+      "name": "TwoHandScale",
+      "sentence": "",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\nconst gw = runtimeScene.getGame().getGameResolutionWidth(), gh = runtimeScene.getGame().getGameResolutionHeight();\nconst t = G.two;\neventsFunctionContext.returnValue = t && G.ref && G.ref.dist > 1 ? Math.hypot((t.bx - t.ax) * gw, (t.by - t.ay) * gh) / G.ref.dist : 1;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [],
+      "objectGroups": [],
+      "group": "Two hands",
+      "expressionType": {
+        "type": "expression"
+      }
+    },
+    {
+      "description": "Rotation of the hands in degrees since 'Start two-hand control' (positive = clockwise).",
+      "fullName": "Two-hand rotation",
+      "functionType": "Expression",
+      "name": "TwoHandRotation",
+      "sentence": "",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\nconst gw = runtimeScene.getGame().getGameResolutionWidth(), gh = runtimeScene.getGame().getGameResolutionHeight();\nconst t = G.two;\nlet r = 0;\nif (t && G.ref) { r = Math.atan2((t.by - t.ay) * gh, (t.bx - t.ax) * gw) * 180 / Math.PI - G.ref.angle; while (r > 180) r -= 360; while (r < -180) r += 360; }\neventsFunctionContext.returnValue = r;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [],
+      "objectGroups": [],
+      "group": "Two hands",
+      "expressionType": {
+        "type": "expression"
+      }
+    },
+    {
+      "description": "How far the hands' center moved horizontally since 'Start two-hand control', in game pixels.",
+      "fullName": "Two-hand offset X",
+      "functionType": "Expression",
+      "name": "TwoHandOffsetX",
+      "sentence": "",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\nconst gw = runtimeScene.getGame().getGameResolutionWidth(), gh = runtimeScene.getGame().getGameResolutionHeight();\nconst t = G.two;\neventsFunctionContext.returnValue = t && G.ref ? (t.ax + t.bx) / 2 * gw - G.ref.cx : 0;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [],
+      "objectGroups": [],
+      "group": "Two hands",
+      "expressionType": {
+        "type": "expression"
+      }
+    },
+    {
+      "description": "How far the hands' center moved vertically since 'Start two-hand control', in game pixels.",
+      "fullName": "Two-hand offset Y",
+      "functionType": "Expression",
+      "name": "TwoHandOffsetY",
+      "sentence": "",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const S = window.__gdHT;\nconst G = (window.__gdHTG = window.__gdHTG || {});\nif (!G.init) Object.assign(G, { init: true, defs: [], combos: [], cid: 0, hold: 3, now: 0, dt: 0.016, two: null, ref: null });\nconst C = (window.__gdHTC = window.__gdHTC || {});\nif (C.smooth === undefined) Object.assign(C, { smooth: 0.4, swipeDist: 0.25, swipeMs: 350, swipeCooldown: 600 });\nconst A = (n) => eventsFunctionContext.getArgument(n);\nconst same = (a, b) => String(a || \"\").trim().toLowerCase() === String(b || \"\").trim().toLowerCase();\nconst setDef = (d) => { G.defs = G.defs.filter((x) => !same(x.name, d.name)); G.defs.push(d); };\nconst HS = (h) => { const hd = S && S.hands && S.hands[Math.floor(h)]; return hd && hd.hs ? hd.hs : null; };\nconst gw = runtimeScene.getGame().getGameResolutionWidth(), gh = runtimeScene.getGame().getGameResolutionHeight();\nconst t = G.two;\neventsFunctionContext.returnValue = t && G.ref ? (t.ay + t.by) / 2 * gh - G.ref.cy : 0;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [],
+      "objectGroups": [],
+      "group": "Two hands",
+      "expressionType": {
+        "type": "expression"
+      }
+    },
+    {
+      "description": "Loads MediaPipe from a folder next to your game instead of the internet. Call BEFORE 'Start hand tracking'. See download_mediapipe_files.py.",
+      "fullName": "Use local model files (offline)",
+      "functionType": "Action",
+      "name": "UseLocalModelFiles",
+      "sentence": "Load the hand model from folder _PARAM1_ (fall back to internet: _PARAM2_)",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const C = (window.__gdHTC = window.__gdHTC || {});\nconst fb = eventsFunctionContext.getArgument(\"Fallback\");\nC.model = { folder: String(eventsFunctionContext.getArgument(\"Folder\") || \"\").trim(), fallback: !(fb === false || fb === \"no\" || fb === \"false\") };\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [
+        {
+          "description": "Folder (relative to the game page, e.g. mediapipe)",
+          "name": "Folder",
+          "type": "string",
+          "longDescription": "",
+          "supplementaryInformation": ""
+        },
+        {
+          "description": "Fall back to the internet if local files fail",
+          "name": "Fallback",
+          "type": "yesorno",
+          "longDescription": "",
+          "supplementaryInformation": "",
+          "optional": true,
+          "defaultValue": "yes"
+        }
+      ],
+      "objectGroups": [],
+      "group": "Offline"
+    },
+    {
+      "description": "Loads MediaPipe from the internet (default). Call BEFORE 'Start hand tracking'.",
+      "fullName": "Use online model files",
+      "functionType": "Action",
+      "name": "UseOnlineModelFiles",
+      "sentence": "Load the hand model from the internet",
+      "events": [
+        {
+          "disabled": false,
+          "folded": false,
+          "type": "BuiltinCommonInstructions::JsCode",
+          "inlineCode": "const C = (window.__gdHTC = window.__gdHTC || {});\nC.model = null;\n",
+          "parameterObjects": "",
+          "useStrict": true,
+          "eventsSheetExpanded": false
+        }
+      ],
+      "parameters": [],
+      "objectGroups": [],
+      "group": "Offline"
+    }
+  ],
+  "eventsBasedBehaviors": [
+    {
+      "description": "Makes the object follow one of your hands (palm or a fingertip). Pinch to click or grab. Needs 'Start hand tracking'.",
+      "fullName": "Hand cursor",
+      "name": "HandCursor",
+      "objectType": "",
+      "eventsFunctions": [
+        {
+          "description": "",
+          "fullName": "",
+          "functionType": "Action",
+          "name": "doStepPostEvents",
+          "sentence": "",
+          "events": [
+            {
+              "disabled": false,
+              "folded": false,
+              "type": "BuiltinCommonInstructions::JsCode",
+              "inlineCode": "const obj = (eventsFunctionContext.getObjects(\"Object\") || [])[0];\nconst b = obj && obj.getBehavior(eventsFunctionContext.getBehaviorName(\"Behavior\"));\nconst st = b && (b.__ht || (b.__ht = { present: false, pinch: false, started: false, released: false, px: 0, py: 0, cx: 0, cy: 0, init: false, lastT: 0, vis: undefined, grabbed: null }));\n\nif (!obj || !b) return;\nconst prop = (n, d) => {\n  try {\n    const g = b[\"_get\" + n];\n    if (typeof g === \"function\") { const v = g.call(b); if (v !== undefined && v !== \"\") return v; }\n    if (b._behaviorData && b._behaviorData[n] !== undefined) return b._behaviorData[n];\n  } catch (e) {}\n  return d;\n};\nconst num = (n, d) => { const v = Number(prop(n, d)); return isFinite(v) ? v : d; };\nconst bool = (n, d) => { const v = prop(n, d); return v === true || v === \"true\" || v === \"yes\" || v === 1; };\nconst S = window.__gdHT, U = window.__gdHTU;\nconst now = performance.now();\nconst dt = st.lastT ? Math.min(0.1, (now - st.lastT) / 1000) : 0.016;\nst.lastT = now;\nst.started = false; st.released = false;\nconst hand = S && !S.stopped && S.hands ? S.hands[Math.floor(num(\"Hand\", 0))] : null;\nconst present = !!hand;\nif (bool(\"HideWhenNoHand\", true) && st.vis !== present) { st.vis = present; obj.hide(!present); }\nst.present = present;\nif (!present) {\n  if (st.pinch) { st.pinch = false; st.released = true; }\n  st.grabbed = null;\n  return;\n}\nconst lm = hand.lm;\nconst part = String(prop(\"Target\", \"Palm center\"));\nconst idx = part === \"Index fingertip\" ? [8] : part === \"Thumb tip\" ? [4] : part === \"Middle fingertip\" ? [12] : part === \"Pinch point\" ? [4, 8] : [0, 5, 9, 17];\nlet nx = 0, ny = 0;\nfor (const i of idx) { nx += lm[i].x; ny += lm[i].y; }\nnx /= idx.length; ny /= idx.length;\nif (S.mirror) nx = 1 - nx;\nconst L = num(\"RegionLeft\", 0.15), R = num(\"RegionRight\", 0.85), T = num(\"RegionTop\", 0.15), B = num(\"RegionBottom\", 0.85);\nconst u = Math.max(0, Math.min(1, (nx - L) / Math.max(1e-3, R - L)));\nconst v = Math.max(0, Math.min(1, (ny - T) / Math.max(1e-3, B - T)));\nconst game = runtimeScene.getGame();\nlet cx = u * game.getGameResolutionWidth(), cy = v * game.getGameResolutionHeight();\nif (bool(\"UseLayerCamera\", true)) {\n  try { const pt = runtimeScene.getLayer(obj.getLayer()).convertCoords(cx, cy, 0); cx = pt[0]; cy = pt[1]; } catch (e) {}\n}\nconst ease = Math.max(0, Math.min(0.97, num(\"Easing\", 0)));\nif (!st.init || ease === 0) { st.px = cx; st.py = cy; st.init = true; }\nelse { const k = 1 - Math.pow(ease, dt * 60); st.px += (cx - st.px) * k; st.py += (cy - st.py) * k; }\nst.cx = st.px; st.cy = st.py;\nif (typeof obj.setCenterPositionInScene === \"function\") obj.setCenterPositionInScene(st.px, st.py);\nelse obj.setPosition(st.px - obj.getWidth() / 2, st.py - obj.getHeight() / 2);\n\n// pinch with hysteresis\nconst ratio = U ? U.pinchRatio(lm) : 1;\nconst thr = num(\"PinchThreshold\", 0.25);\nconst was = st.pinch;\nif (!was && ratio < thr) st.pinch = true; else if (was && ratio > thr * 1.4) st.pinch = false;\nst.started = st.pinch && !was; st.released = !st.pinch && was;\n\n// grabbed objects follow the cursor while pinching, and drop on release\nif (st.grabbed) {\n  if (!st.pinch) st.grabbed = null;\n  else for (const g of st.grabbed) if (g.o._livingOnScene !== false) g.o.setPosition(st.cx + g.dx, st.cy + g.dy);\n}\n",
+              "parameterObjects": "",
+              "useStrict": true,
+              "eventsSheetExpanded": false
+            }
+          ],
+          "parameters": [
+            {
+              "description": "Object",
+              "name": "Object",
+              "type": "object",
+              "supplementaryInformation": "",
+              "longDescription": ""
+            },
+            {
+              "description": "Behavior",
+              "name": "Behavior",
+              "type": "behavior",
+              "supplementaryInformation": "HandTracking::HandCursor",
+              "longDescription": ""
+            }
+          ],
+          "objectGroups": []
+        },
+        {
+          "description": "True while the followed hand is visible.",
+          "fullName": "Hand is tracked",
+          "functionType": "Condition",
+          "name": "IsTracked",
+          "sentence": "The hand of _PARAM0_ is tracked",
+          "events": [
+            {
+              "disabled": false,
+              "folded": false,
+              "type": "BuiltinCommonInstructions::JsCode",
+              "inlineCode": "const obj = (eventsFunctionContext.getObjects(\"Object\") || [])[0];\nconst b = obj && obj.getBehavior(eventsFunctionContext.getBehaviorName(\"Behavior\"));\nconst st = b && (b.__ht || (b.__ht = { present: false, pinch: false, started: false, released: false, px: 0, py: 0, cx: 0, cy: 0, init: false, lastT: 0, vis: undefined, grabbed: null }));\neventsFunctionContext.returnValue = !!(st && st.present);\n",
+              "parameterObjects": "",
+              "useStrict": true,
+              "eventsSheetExpanded": false
+            }
+          ],
+          "parameters": [
+            {
+              "description": "Object",
+              "name": "Object",
+              "type": "object",
+              "supplementaryInformation": "",
+              "longDescription": ""
+            },
+            {
+              "description": "Behavior",
+              "name": "Behavior",
+              "type": "behavior",
+              "supplementaryInformation": "HandTracking::HandCursor",
+              "longDescription": ""
+            }
+          ],
+          "objectGroups": []
+        },
+        {
+          "description": "True while thumb and index are pinched together.",
+          "fullName": "Is pinching",
+          "functionType": "Condition",
+          "name": "IsPinching",
+          "sentence": "_PARAM0_ is pinching",
+          "events": [
+            {
+              "disabled": false,
+              "folded": false,
+              "type": "BuiltinCommonInstructions::JsCode",
+              "inlineCode": "const obj = (eventsFunctionContext.getObjects(\"Object\") || [])[0];\nconst b = obj && obj.getBehavior(eventsFunctionContext.getBehaviorName(\"Behavior\"));\nconst st = b && (b.__ht || (b.__ht = { present: false, pinch: false, started: false, released: false, px: 0, py: 0, cx: 0, cy: 0, init: false, lastT: 0, vis: undefined, grabbed: null }));\neventsFunctionContext.returnValue = !!(st && st.pinch);\n",
+              "parameterObjects": "",
+              "useStrict": true,
+              "eventsSheetExpanded": false
+            }
+          ],
+          "parameters": [
+            {
+              "description": "Object",
+              "name": "Object",
+              "type": "object",
+              "supplementaryInformation": "",
+              "longDescription": ""
+            },
+            {
+              "description": "Behavior",
+              "name": "Behavior",
+              "type": "behavior",
+              "supplementaryInformation": "HandTracking::HandCursor",
+              "longDescription": ""
+            }
+          ],
+          "objectGroups": []
+        },
+        {
+          "description": "True only on the frame the pinch begins.",
+          "fullName": "Pinch started (click)",
+          "functionType": "Condition",
+          "name": "PinchStarted",
+          "sentence": "_PARAM0_ started pinching",
+          "events": [
+            {
+              "disabled": false,
+              "folded": false,
+              "type": "BuiltinCommonInstructions::JsCode",
+              "inlineCode": "const obj = (eventsFunctionContext.getObjects(\"Object\") || [])[0];\nconst b = obj && obj.getBehavior(eventsFunctionContext.getBehaviorName(\"Behavior\"));\nconst st = b && (b.__ht || (b.__ht = { present: false, pinch: false, started: false, released: false, px: 0, py: 0, cx: 0, cy: 0, init: false, lastT: 0, vis: undefined, grabbed: null }));\neventsFunctionContext.returnValue = !!(st && st.started);\n",
+              "parameterObjects": "",
+              "useStrict": true,
+              "eventsSheetExpanded": false
+            }
+          ],
+          "parameters": [
+            {
+              "description": "Object",
+              "name": "Object",
+              "type": "object",
+              "supplementaryInformation": "",
+              "longDescription": ""
+            },
+            {
+              "description": "Behavior",
+              "name": "Behavior",
+              "type": "behavior",
+              "supplementaryInformation": "HandTracking::HandCursor",
+              "longDescription": ""
+            }
+          ],
+          "objectGroups": []
+        },
+        {
+          "description": "True only on the frame the pinch ends.",
+          "fullName": "Pinch released",
+          "functionType": "Condition",
+          "name": "PinchReleased",
+          "sentence": "_PARAM0_ released the pinch",
+          "events": [
+            {
+              "disabled": false,
+              "folded": false,
+              "type": "BuiltinCommonInstructions::JsCode",
+              "inlineCode": "const obj = (eventsFunctionContext.getObjects(\"Object\") || [])[0];\nconst b = obj && obj.getBehavior(eventsFunctionContext.getBehaviorName(\"Behavior\"));\nconst st = b && (b.__ht || (b.__ht = { present: false, pinch: false, started: false, released: false, px: 0, py: 0, cx: 0, cy: 0, init: false, lastT: 0, vis: undefined, grabbed: null }));\neventsFunctionContext.returnValue = !!(st && st.released);\n",
+              "parameterObjects": "",
+              "useStrict": true,
+              "eventsSheetExpanded": false
+            }
+          ],
+          "parameters": [
+            {
+              "description": "Object",
+              "name": "Object",
+              "type": "object",
+              "supplementaryInformation": "",
+              "longDescription": ""
+            },
+            {
+              "description": "Behavior",
+              "name": "Behavior",
+              "type": "behavior",
+              "supplementaryInformation": "HandTracking::HandCursor",
+              "longDescription": ""
+            }
+          ],
+          "objectGroups": []
+        },
+        {
+          "description": "True while objects are being carried by the cursor.",
+          "fullName": "Is grabbing objects",
+          "functionType": "Condition",
+          "name": "IsGrabbing",
+          "sentence": "_PARAM0_ is grabbing objects",
+          "events": [
+            {
+              "disabled": false,
+              "folded": false,
+              "type": "BuiltinCommonInstructions::JsCode",
+              "inlineCode": "const obj = (eventsFunctionContext.getObjects(\"Object\") || [])[0];\nconst b = obj && obj.getBehavior(eventsFunctionContext.getBehaviorName(\"Behavior\"));\nconst st = b && (b.__ht || (b.__ht = { present: false, pinch: false, started: false, released: false, px: 0, py: 0, cx: 0, cy: 0, init: false, lastT: 0, vis: undefined, grabbed: null }));\neventsFunctionContext.returnValue = !!(st && st.grabbed && st.grabbed.length);\n",
+              "parameterObjects": "",
+              "useStrict": true,
+              "eventsSheetExpanded": false
+            }
+          ],
+          "parameters": [
+            {
+              "description": "Object",
+              "name": "Object",
+              "type": "object",
+              "supplementaryInformation": "",
+              "longDescription": ""
+            },
+            {
+              "description": "Behavior",
+              "name": "Behavior",
+              "type": "behavior",
+              "supplementaryInformation": "HandTracking::HandCursor",
+              "longDescription": ""
+            }
+          ],
+          "objectGroups": []
+        },
+        {
+          "description": "The picked objects follow the cursor (keeping their offset) until the pinch is released.",
+          "fullName": "Grab objects",
+          "functionType": "Action",
+          "name": "GrabObjects",
+          "sentence": "Grab _PARAM2_ with the hand cursor _PARAM0_",
+          "events": [
+            {
+              "disabled": false,
+              "folded": false,
+              "type": "BuiltinCommonInstructions::JsCode",
+              "inlineCode": "const obj = (eventsFunctionContext.getObjects(\"Object\") || [])[0];\nconst b = obj && obj.getBehavior(eventsFunctionContext.getBehaviorName(\"Behavior\"));\nconst st = b && (b.__ht || (b.__ht = { present: false, pinch: false, started: false, released: false, px: 0, py: 0, cx: 0, cy: 0, init: false, lastT: 0, vis: undefined, grabbed: null }));\nif (!st) return;\nconst targets = eventsFunctionContext.getObjects(\"Target\") || [];\nst.grabbed = targets.filter((o) => o !== obj).map((o) => ({ o: o, dx: o.getX() - st.cx, dy: o.getY() - st.cy }));\n",
+              "parameterObjects": "",
+              "useStrict": true,
+              "eventsSheetExpanded": false
+            }
+          ],
+          "parameters": [
+            {
+              "description": "Object",
+              "name": "Object",
+              "type": "object",
+              "supplementaryInformation": "",
+              "longDescription": ""
+            },
+            {
+              "description": "Behavior",
+              "name": "Behavior",
+              "type": "behavior",
+              "supplementaryInformation": "HandTracking::HandCursor",
+              "longDescription": ""
+            },
+            {
+              "description": "Object to grab",
+              "name": "Target",
+              "type": "objectList",
+              "supplementaryInformation": "",
+              "longDescription": ""
+            }
+          ],
+          "objectGroups": []
+        },
+        {
+          "description": "Drops everything the cursor is carrying.",
+          "fullName": "Release grabbed objects",
+          "functionType": "Action",
+          "name": "ReleaseGrabbed",
+          "sentence": "Release the objects grabbed by _PARAM0_",
+          "events": [
+            {
+              "disabled": false,
+              "folded": false,
+              "type": "BuiltinCommonInstructions::JsCode",
+              "inlineCode": "const obj = (eventsFunctionContext.getObjects(\"Object\") || [])[0];\nconst b = obj && obj.getBehavior(eventsFunctionContext.getBehaviorName(\"Behavior\"));\nconst st = b && (b.__ht || (b.__ht = { present: false, pinch: false, started: false, released: false, px: 0, py: 0, cx: 0, cy: 0, init: false, lastT: 0, vis: undefined, grabbed: null }));\nif (st) st.grabbed = null;\n",
+              "parameterObjects": "",
+              "useStrict": true,
+              "eventsSheetExpanded": false
+            }
+          ],
+          "parameters": [
+            {
+              "description": "Object",
+              "name": "Object",
+              "type": "object",
+              "supplementaryInformation": "",
+              "longDescription": ""
+            },
+            {
+              "description": "Behavior",
+              "name": "Behavior",
+              "type": "behavior",
+              "supplementaryInformation": "HandTracking::HandCursor",
+              "longDescription": ""
+            }
+          ],
+          "objectGroups": []
+        },
+        {
+          "description": "Cursor X position in scene coordinates.",
+          "fullName": "Cursor X",
+          "functionType": "Expression",
+          "name": "CursorX",
+          "sentence": "",
+          "events": [
+            {
+              "disabled": false,
+              "folded": false,
+              "type": "BuiltinCommonInstructions::JsCode",
+              "inlineCode": "const obj = (eventsFunctionContext.getObjects(\"Object\") || [])[0];\nconst b = obj && obj.getBehavior(eventsFunctionContext.getBehaviorName(\"Behavior\"));\nconst st = b && (b.__ht || (b.__ht = { present: false, pinch: false, started: false, released: false, px: 0, py: 0, cx: 0, cy: 0, init: false, lastT: 0, vis: undefined, grabbed: null }));\neventsFunctionContext.returnValue = st ? st.cx : 0;\n",
+              "parameterObjects": "",
+              "useStrict": true,
+              "eventsSheetExpanded": false
+            }
+          ],
+          "parameters": [
+            {
+              "description": "Object",
+              "name": "Object",
+              "type": "object",
+              "supplementaryInformation": "",
+              "longDescription": ""
+            },
+            {
+              "description": "Behavior",
+              "name": "Behavior",
+              "type": "behavior",
+              "supplementaryInformation": "HandTracking::HandCursor",
+              "longDescription": ""
+            }
+          ],
+          "objectGroups": [],
+          "expressionType": {
+            "type": "expression"
+          }
+        },
+        {
+          "description": "Cursor Y position in scene coordinates.",
+          "fullName": "Cursor Y",
+          "functionType": "Expression",
+          "name": "CursorY",
+          "sentence": "",
+          "events": [
+            {
+              "disabled": false,
+              "folded": false,
+              "type": "BuiltinCommonInstructions::JsCode",
+              "inlineCode": "const obj = (eventsFunctionContext.getObjects(\"Object\") || [])[0];\nconst b = obj && obj.getBehavior(eventsFunctionContext.getBehaviorName(\"Behavior\"));\nconst st = b && (b.__ht || (b.__ht = { present: false, pinch: false, started: false, released: false, px: 0, py: 0, cx: 0, cy: 0, init: false, lastT: 0, vis: undefined, grabbed: null }));\neventsFunctionContext.returnValue = st ? st.cy : 0;\n",
+              "parameterObjects": "",
+              "useStrict": true,
+              "eventsSheetExpanded": false
+            }
+          ],
+          "parameters": [
+            {
+              "description": "Object",
+              "name": "Object",
+              "type": "object",
+              "supplementaryInformation": "",
+              "longDescription": ""
+            },
+            {
+              "description": "Behavior",
+              "name": "Behavior",
+              "type": "behavior",
+              "supplementaryInformation": "HandTracking::HandCursor",
+              "longDescription": ""
+            }
+          ],
+          "objectGroups": [],
+          "expressionType": {
+            "type": "expression"
+          }
+        }
+      ],
+      "propertyDescriptors": [
+        {
+          "value": "0",
+          "type": "Number",
+          "label": "Hand index",
+          "description": "0 = first detected hand",
+          "group": "",
+          "extraInformation": [],
+          "hidden": false,
+          "name": "Hand",
+          "advanced": false,
+          "deprecated": false
+        },
+        {
+          "value": "Palm center",
+          "type": "Choice",
+          "label": "Follow",
+          "description": "Which part of the hand moves the object",
+          "group": "",
+          "extraInformation": [
+            "Palm center",
+            "Index fingertip",
+            "Thumb tip",
+            "Middle fingertip",
+            "Pinch point"
+          ],
+          "hidden": false,
+          "name": "Target",
+          "advanced": false,
+          "deprecated": false
+        },
+        {
+          "value": "0.15",
+          "type": "Number",
+          "label": "Camera region: left",
+          "description": "0-1 of the camera view that maps to the left screen edge",
+          "group": "Camera region",
+          "extraInformation": [],
+          "hidden": false,
+          "name": "RegionLeft",
+          "advanced": false,
+          "deprecated": false
+        },
+        {
+          "value": "0.15",
+          "type": "Number",
+          "label": "Camera region: top",
+          "description": "",
+          "group": "Camera region",
+          "extraInformation": [],
+          "hidden": false,
+          "name": "RegionTop",
+          "advanced": false,
+          "deprecated": false
+        },
+        {
+          "value": "0.85",
+          "type": "Number",
+          "label": "Camera region: right",
+          "description": "",
+          "group": "Camera region",
+          "extraInformation": [],
+          "hidden": false,
+          "name": "RegionRight",
+          "advanced": false,
+          "deprecated": false
+        },
+        {
+          "value": "0.85",
+          "type": "Number",
+          "label": "Camera region: bottom",
+          "description": "",
+          "group": "Camera region",
+          "extraInformation": [],
+          "hidden": false,
+          "name": "RegionBottom",
+          "advanced": false,
+          "deprecated": false
+        },
+        {
+          "value": "0",
+          "type": "Number",
+          "label": "Extra easing (0 = direct)",
+          "description": "0 to 0.95, higher = floatier",
+          "group": "",
+          "extraInformation": [],
+          "hidden": false,
+          "name": "Easing",
+          "advanced": false,
+          "deprecated": false
+        },
+        {
+          "value": "0.25",
+          "type": "Number",
+          "label": "Pinch threshold",
+          "description": "Lower = tighter pinch needed",
+          "group": "",
+          "extraInformation": [],
+          "hidden": false,
+          "name": "PinchThreshold",
+          "advanced": false,
+          "deprecated": false
+        },
+        {
+          "value": "true",
+          "type": "Boolean",
+          "label": "Hide when no hand",
+          "description": "",
+          "group": "",
+          "extraInformation": [],
+          "hidden": false,
+          "name": "HideWhenNoHand",
+          "advanced": false,
+          "deprecated": false
+        },
+        {
+          "value": "true",
+          "type": "Boolean",
+          "label": "Follow the layer camera",
+          "description": "Convert screen position through the object's layer camera",
+          "group": "",
+          "extraInformation": [],
+          "hidden": false,
+          "name": "UseLayerCamera",
+          "advanced": false,
+          "deprecated": false
+        }
+      ],
+      "sharedPropertyDescriptors": []
+    }
+  ],
+  "eventsBasedObjects": [
+    {
+      "areaMaxX": 320,
+      "areaMaxY": 240,
+      "areaMaxZ": 0,
+      "areaMinX": 0,
+      "areaMinY": 0,
+      "areaMinZ": 0,
+      "defaultName": "Screen",
+      "description": "Shows what the camera sees. Run 'Start hand tracking' to feed it. Children whose name starts with 'Editor' are visible only in the editor, never at runtime.",
+      "fullName": "Screen",
+      "name": "Screen",
+      "isAnimatable": false,
+      "isInnerAreaFollowingParentSize": false,
+      "isTextContainer": false,
+      "isUsingLegacyInstancesRenderer": false,
+      "eventsFunctions": [],
+      "propertyDescriptors": [],
+      "objects": [
+        {
+          "assetStoreId": "",
+          "name": "EditorTexture",
+          "tags": "",
+          "type": "TextObject::Text",
+          "variables": [],
+          "effects": [],
+          "behaviors": [],
+          "content": {
+            "bold": false,
+            "isOutlined": false,
+            "isShadowed": false,
+            "italic": false,
+            "outlineColor": "15;20;30",
+            "outlineThickness": 4,
+            "shadowAngle": 90,
+            "shadowBlurRadius": 2,
+            "shadowColor": "0;0;0",
+            "shadowDistance": 4,
+            "shadowOpacity": 127,
+            "smoothed": true,
+            "underlined": false,
+            "verticalTextAlignment": "center",
+            "characterSize": 16,
+            "color": "70;85;105",
+            "font": "",
+            "lineHeight": 0,
+            "text": "\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\n\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\n\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\n\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\n\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\n\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\n\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\n\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\n\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\n\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\n\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591\u2592\u2591",
+            "textAlignment": "center"
+          }
+        },
+        {
+          "assetStoreId": "",
+          "name": "EditorLabel",
+          "tags": "",
+          "type": "TextObject::Text",
+          "variables": [],
+          "effects": [],
+          "behaviors": [],
+          "content": {
+            "bold": true,
+            "isOutlined": true,
+            "isShadowed": false,
+            "italic": false,
+            "outlineColor": "15;20;30",
+            "outlineThickness": 4,
+            "shadowAngle": 90,
+            "shadowBlurRadius": 2,
+            "shadowColor": "0;0;0",
+            "shadowDistance": 4,
+            "shadowOpacity": 127,
+            "smoothed": true,
+            "underlined": false,
+            "verticalTextAlignment": "center",
+            "characterSize": 34,
+            "color": "190;235;255",
+            "font": "",
+            "lineHeight": 0,
+            "text": "CAMERA\nSCREEN",
+            "textAlignment": "center"
+          }
+        }
+      ],
+      "instances": [
+        {
+          "angle": 0,
+          "customSize": true,
+          "depth": 0,
+          "height": 240,
+          "layer": "",
+          "locked": false,
+          "name": "EditorTexture",
+          "persistentUuid": "37c1147f-085d-4771-8ee4-ccf8526b4e6f",
+          "width": 320,
+          "x": 0,
+          "y": 0,
+          "z": 0,
+          "zOrder": 1,
+          "numberProperties": [],
+          "stringProperties": [],
+          "initialVariables": [],
+          "opacity": 255,
+          "rotationX": 0,
+          "rotationY": 0,
+          "flippedX": false,
+          "flippedY": false,
+          "flippedZ": false,
+          "keepRatio": true,
+          "sealed": false
+        },
+        {
+          "angle": 0,
+          "customSize": true,
+          "depth": 0,
+          "height": 240,
+          "layer": "",
+          "locked": false,
+          "name": "EditorLabel",
+          "persistentUuid": "42c5e8ec-5b07-4634-86e4-63f31e5a3db7",
+          "width": 320,
+          "x": 0,
+          "y": 0,
+          "z": 0,
+          "zOrder": 2,
+          "numberProperties": [],
+          "stringProperties": [],
+          "initialVariables": [],
+          "opacity": 255,
+          "rotationX": 0,
+          "rotationY": 0,
+          "flippedX": false,
+          "flippedY": false,
+          "flippedZ": false,
+          "keepRatio": true,
+          "sealed": false
+        }
+      ],
+      "objectsGroups": [],
+      "variables": [],
+      "layers": [
+        {
+          "ambientLightColorB": 200,
+          "ambientLightColorG": 200,
+          "ambientLightColorR": 200,
+          "camera3DFarPlaneDistance": 10000,
+          "camera3DFieldOfView": 45,
+          "camera3DNearPlaneDistance": 3,
+          "cameraType": "",
+          "followBaseLayerCamera": false,
+          "isLightingLayer": false,
+          "isLocked": false,
+          "name": "",
+          "renderingType": "",
+          "visibility": true,
+          "cameras": [],
+          "effects": []
+        }
+      ]
+    }
+  ]
+}
